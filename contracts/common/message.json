@@ -294,6 +294,14 @@
           "properties": {
             "kind": {
               "const": "user"
+            },
+            "clientTimeZone": {
+              "type": "string",
+              "description": "IANA timezone captured at submit time."
+            },
+            "rpcId": {
+              "type": "string",
+              "description": "Originating RPC request id when submitted over the SDK."
             }
           },
           "required": [
