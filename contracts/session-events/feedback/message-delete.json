@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/feedback/message-delete.json",
+  "title": "feedback/message-delete",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "feedback/message-delete"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "../../common/ids.json#/$defs/sessionId"
+        },
+        "messageId": {
+          "$ref": "../../common/ids.json#/$defs/messageId"
+        }
+      },
+      "required": [
+        "sessionId",
+        "messageId"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/feedback/message-feedback/src/types.ts:58",
+  "x-confidence": "exact"
+}

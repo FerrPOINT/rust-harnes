@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/web/deepseek-search-llm-request.json",
+  "title": "web/deepseek-search-llm-request",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. Exact secret-free Anthropic-format Messages request body.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "web/deepseek-search-llm-request"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string"
+        },
+        "apiVersion": {
+          "type": "string"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "max_tokens": {
+              "type": "integer"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "role": {
+                    "const": "user"
+                  },
+                  "content": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "const": "text"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                },
+                "required": [
+                  "role",
+                  "content"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1,
+              "maxItems": 1
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "web_search_20250305"
+                  },
+                  "name": {
+                    "const": "web_search"
+                  },
+                  "max_uses": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "type",
+                  "name",
+                  "max_uses"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1,
+              "maxItems": 1
+            },
+            "thinking": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "disabled"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "model",
+            "max_tokens",
+            "messages",
+            "tools"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "endpoint",
+        "apiVersion",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/web/web-search-deepseek/src/provider.ts:90",
+  "x-confidence": "exact",
+  "x-notes": "Exact secret-free Anthropic-format Messages request body."
+}

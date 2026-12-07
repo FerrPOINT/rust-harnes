@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/working-directory/change.json",
+  "title": "working-directory/change",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. Deprecated: no current writer; superseded by workspace-root/change.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "working-directory/change"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/session/working-directory/src/index.ts:62",
+  "x-confidence": "exact",
+  "x-notes": "Deprecated: no current writer; superseded by workspace-root/change."
+}

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/hook/result.json",
+  "title": "hook/result",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "hook/result"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "integer"
+        },
+        "point": {
+          "type": "string"
+        },
+        "handlerId": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "exitCode": {
+          "type": "number"
+        },
+        "stderrSummary": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "turn",
+        "point",
+        "handlerId",
+        "decision",
+        "durationMs"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/experimental/hook-protocol/src/types.ts:31",
+  "x-confidence": "exact"
+}

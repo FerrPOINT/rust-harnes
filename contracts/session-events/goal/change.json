@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/goal/change.json",
+  "title": "goal/change",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "goal/change"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "description": "GoalChangeMeta — GoalSnapshotChangeMeta | GoalClearChangeMeta (domain.ts:24,35).",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "goal/change"
+            },
+            "version": {
+              "const": 1
+            },
+            "operation": {
+              "enum": [
+                "create",
+                "edit",
+                "pause",
+                "resume",
+                "complete",
+                "block"
+              ]
+            },
+            "goal": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "$ref": "../../common/ids.json#/$defs/goalId"
+                },
+                "revision": {
+                  "type": "integer"
+                },
+                "objective": {
+                  "type": "string"
+                },
+                "phase": {
+                  "enum": [
+                    "active",
+                    "paused",
+                    "blocked",
+                    "complete"
+                  ]
+                },
+                "blockedReason": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxGoalRounds": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "objective",
+                "phase",
+                "maxGoalRounds"
+              ],
+              "additionalProperties": false,
+              "description": "GoalSnapshot — packages/goal/goal/src/types.ts:60."
+            },
+            "roundsStarted": {
+              "type": "integer"
+            },
+            "createdAt": {
+              "type": "integer",
+              "description": "Unix epoch milliseconds."
+            },
+            "updatedAt": {
+              "type": "integer",
+              "description": "Unix epoch milliseconds."
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "operation",
+            "goal",
+            "roundsStarted",
+            "createdAt",
+            "updatedAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "goal/change"
+            },
+            "version": {
+              "const": 1
+            },
+            "operation": {
+              "const": "clear"
+            },
+            "cleared": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "$ref": "../../common/ids.json#/$defs/goalId"
+                },
+                "revision": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "revision"
+              ],
+              "additionalProperties": false,
+              "description": "GoalRef — packages/goal/goal/src/types.ts:20."
+            },
+            "clearedAt": {
+              "type": "integer",
+              "description": "Unix epoch milliseconds."
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "operation",
+            "cleared",
+            "clearedAt"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/goal/goal/src/domain.ts:66",
+  "x-confidence": "exact"
+}

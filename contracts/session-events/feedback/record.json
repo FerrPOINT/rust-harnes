@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/feedback/record.json",
+  "title": "feedback/record",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. FeedbackRecord — both members optional.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "feedback/record"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "task-result",
+            "instruction-following",
+            "product-interaction",
+            "service-stability",
+            "resource-cost",
+            "security-privacy-permission",
+            "other"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/feedback/command-feedback/src/types.ts:40",
+  "x-confidence": "exact",
+  "x-notes": "FeedbackRecord — both members optional."
+}

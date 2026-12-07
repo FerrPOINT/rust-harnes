@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/developer/message.json",
+  "title": "developer/message",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Surface event (SurfaceEventType): surfaceOp required; sourceEventSeqs optional. headerSeq required exactly when tool additions are present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "developer/message"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "message": {
+          "$ref": "../../common/message.json#/$defs/developerMessage"
+        },
+        "headerSeq": {
+          "$ref": "../../common/ids.json#/$defs/sessionSeq"
+        }
+      },
+      "required": [
+        "turn",
+        "step",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    },
+    "surfaceOp": {
+      "description": "SurfaceOp — packages/core/session/src/types.ts:454. 'append' or a {op:'replace', startSeq, endSeq} span replacement.",
+      "anyOf": [
+        {
+          "const": "append"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "replace"
+            },
+            "startSeq": {
+              "$ref": "../../common/ids.json#/$defs/sessionSeq"
+            },
+            "endSeq": {
+              "$ref": "../../common/ids.json#/$defs/sessionSeq"
+            }
+          },
+          "required": [
+            "op",
+            "startSeq",
+            "endSeq"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "sourceEventSeqs": {
+      "type": "array",
+      "items": {
+        "$ref": "../../common/ids.json#/$defs/sessionSeq"
+      },
+      "minItems": 1,
+      "description": "Complete non-empty set of known earlier source-event seqs."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data",
+    "surfaceOp"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/core/session/src/types.ts:304",
+  "x-confidence": "exact",
+  "x-notes": "headerSeq required exactly when tool additions are present."
+}

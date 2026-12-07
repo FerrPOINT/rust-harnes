@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/tool/call.json",
+  "title": "tool/call",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tool/call"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "callId": {
+          "$ref": "../../common/ids.json#/$defs/toolCallId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "string",
+          "description": "Raw JSON string exactly as the model produced it."
+        }
+      },
+      "required": [
+        "turn",
+        "step",
+        "callId",
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/core/session/src/types.ts:353",
+  "x-confidence": "exact"
+}

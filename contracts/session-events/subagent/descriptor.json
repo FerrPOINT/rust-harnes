@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/subagent/descriptor.json",
+  "title": "subagent/descriptor",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "subagent/descriptor"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "description": "SubagentDescriptorData — descriptor.ts:93. version is stamped SUBAGENT_DESCRIPTOR_VERSION=3 by current writers; historical continuable records may carry composition fields.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "one-shot"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "mode",
+            "provider"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "continuable"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "agentProvider": {
+              "type": "string"
+            },
+            "agentModel": {
+              "type": "string"
+            },
+            "agentReasoningEffort": {
+              "$ref": "../../common/ids.json#/$defs/reasoningEffortId"
+            },
+            "persona": {
+              "type": "string"
+            },
+            "toolFilter": {
+              "type": "object",
+              "properties": {
+                "allow": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "deny": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "version",
+            "mode",
+            "provider",
+            "label"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/subagent/subagent/src/descriptor.ts:38",
+  "x-confidence": "exact"
+}

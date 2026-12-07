@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/request/header.json",
+  "title": "request/header",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "request/header"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "header": {
+          "type": "object",
+          "properties": {
+            "config": {
+              "$ref": "../../common/llm.json#/$defs/llmCallConfig"
+            },
+            "adapterDefaults": {
+              "$ref": "../../common/llm.json#/$defs/llmCallConfigAdapterDefaults"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "$ref": "../../common/llm.json#/$defs/toolSchema"
+              }
+            }
+          },
+          "required": [
+            "config"
+          ],
+          "additionalProperties": false,
+          "description": "EpochHeader — packages/core/session/src/types.ts:233. `system` is persistenceReserved (never present)."
+        },
+        "reason": {
+          "enum": [
+            "initial",
+            "resume",
+            "change",
+            "series"
+          ]
+        },
+        "startsSeries": {
+          "const": true
+        }
+      },
+      "required": [
+        "header",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/core/session/src/types.ts:382",
+  "x-confidence": "exact"
+}

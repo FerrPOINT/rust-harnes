@@ -1,0 +1,494 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/common/llm.json",
+  "title": "LLM call/stream vocabulary (dsh-llm)",
+  "$defs": {
+    "llmFailure": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "status": {
+          "type": "number"
+        },
+        "providerRetryAfterMs": {
+          "type": "number"
+        },
+        "requestId": {
+          "$ref": "ids.json#/$defs/providerRequestId"
+        },
+        "offloadImages": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "message",
+        "code"
+      ],
+      "additionalProperties": false,
+      "description": "LlmFailure — packages/llm/llm/src/types.ts:48."
+    },
+    "llmCallConfig": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "reasoningEffort": {
+          "$ref": "ids.json#/$defs/reasoningEffortId"
+        },
+        "temperature": {
+          "type": "number"
+        },
+        "maxTokens": {
+          "type": "number"
+        },
+        "stop": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "provider",
+        "model"
+      ],
+      "additionalProperties": false,
+      "description": "LlmCallConfig — packages/llm/llm/src/call-config.ts:30."
+    },
+    "llmCallConfigAdapterDefaults": {
+      "type": "object",
+      "properties": {
+        "reasoningEffort": {
+          "const": true
+        },
+        "maxTokens": {
+          "const": true
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "description": "LlmCallConfigAdapterDefaults — packages/llm/llm/src/call-config.ts:53."
+    },
+    "toolSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "deferLoading": {
+          "const": true
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "additionalProperties": false,
+      "description": "ToolSchema — packages/llm/llm/src/types.ts:517."
+    },
+    "finishReason": {
+      "description": "FinishReason (packages/llm/llm/src/types.ts:163 FinishReasonMap). Merge-extensible; open variant admits adapter-specific kinds.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "stop"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "tool-calls"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "max-tokens"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "aborted"
+            },
+            "failure": {
+              "$ref": "llm.json#/$defs/llmFailure"
+            }
+          },
+          "required": [
+            "kind",
+            "failure"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "error"
+            },
+            "failure": {
+              "$ref": "llm.json#/$defs/llmFailure"
+            }
+          },
+          "required": [
+            "kind",
+            "failure"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
+        }
+      ]
+    },
+    "replayEnvelope": {
+      "type": "object",
+      "properties": {
+        "response": {
+          "$ref": "json-value.json#/$defs/jsonValue"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "json-value.json#/$defs/jsonValue"
+          }
+        }
+      },
+      "required": [
+        "response"
+      ],
+      "additionalProperties": false,
+      "description": "ReplayEnvelope — packages/llm/llm/src/types.ts:474. Adapter-private opaque halves."
+    },
+    "streamChunk": {
+      "description": "StreamChunk — packages/llm/llm/src/types.ts:496.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "block-start"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "blockType": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "blockType"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "text-delta"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "reasoning-delta"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tool-call-delta"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "id": {
+              "$ref": "ids.json#/$defs/toolCallId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "argumentsDelta": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "id",
+            "argumentsDelta"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "block-end"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "block": {
+              "$ref": "message.json#/$defs/contentBlock"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "block"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "usage"
+            },
+            "usage": {
+              "$ref": "message.json#/$defs/tokenUsage"
+            }
+          },
+          "required": [
+            "type",
+            "usage"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "finish"
+            },
+            "reason": {
+              "$ref": "llm.json#/$defs/finishReason"
+            },
+            "replayState": {
+              "$ref": "llm.json#/$defs/replayEnvelope"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "assistantStreamRecord": {
+      "description": "AssistantStreamRecord — packages/llm/llm/src/assistant-stream.ts:19. Compact runs: dt holds member gaps (len = members - 1); validator requires exact keys per variant.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "text-chunks"
+            },
+            "time0": {
+              "type": "integer"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "dt": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "texts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "type",
+            "time0",
+            "index",
+            "dt",
+            "texts"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "reasoning-chunks"
+            },
+            "time0": {
+              "type": "integer"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "dt": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "texts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "type",
+            "time0",
+            "index",
+            "dt",
+            "texts"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tool-call-chunks"
+            },
+            "time0": {
+              "type": "integer"
+            },
+            "index": {
+              "type": "integer"
+            },
+            "dt": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "id": {
+              "$ref": "ids.json#/$defs/toolCallId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "type",
+            "time0",
+            "index",
+            "dt",
+            "id",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "chunk"
+            },
+            "time": {
+              "type": "integer"
+            },
+            "chunk": {
+              "$ref": "llm.json#/$defs/streamChunk"
+            }
+          },
+          "required": [
+            "type",
+            "time",
+            "chunk"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

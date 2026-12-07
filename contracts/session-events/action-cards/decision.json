@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/action-cards/decision.json",
+  "title": "action-cards/decision",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. data is ActionCardFields (Record<string, JsonValue>), kind-defined.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "action-cards/decision"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "../../common/ids.json#/$defs/actionCardId"
+        },
+        "action": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "../../common/json-value.json#/$defs/jsonValue"
+          }
+        }
+      },
+      "required": [
+        "cardId",
+        "action",
+        "phase"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/interaction/action-cards/src/types.ts:71",
+  "x-confidence": "exact",
+  "x-notes": "data is ActionCardFields (Record<string, JsonValue>), kind-defined."
+}

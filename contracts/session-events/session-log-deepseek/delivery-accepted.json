@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/session-log-deepseek/delivery-accepted.json",
+  "title": "session-log-deepseek/delivery-accepted",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "session-log-deepseek/delivery-accepted"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "../../common/ids.json#/$defs/sessionId"
+        },
+        "sessionFormatVersion": {
+          "type": "integer"
+        },
+        "throughSeq": {
+          "$ref": "../../common/ids.json#/$defs/sessionSeq"
+        }
+      },
+      "required": [
+        "sessionId",
+        "throughSeq"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/session/session-log-deepseek/src/types.ts:119",
+  "x-confidence": "exact"
+}

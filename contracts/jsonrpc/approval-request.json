@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/jsonrpc/approval-request.json",
+  "title": "approval/request",
+  "description": "JSON-RPC 2.0 method, newline-delimited over stdio (JsonRpcLineTransport, sdk/protocol/src/transport.ts).",
+  "x-direction": "server-to-client",
+  "x-source": "packages/sdk/protocol/src/types.ts:228",
+  "x-confidence": "exact",
+  "params": {
+    "type": "object",
+    "properties": {
+      "sessionId": {
+        "type": "string"
+      },
+      "toolName": {
+        "type": "string"
+      },
+      "callId": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "sessionId",
+      "toolName"
+    ],
+    "additionalProperties": false
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "outcome": {
+        "enum": [
+          "allowed-once",
+          "rejected",
+          "cancelled"
+        ]
+      }
+    },
+    "required": [
+      "outcome"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    {
+      "code": -32601,
+      "condition": "Method without a registered handler (transport.ts:235)."
+    },
+    {
+      "code": -32603,
+      "condition": "Handler failure; message carries the thrown Error text (transport.ts:242). Malformed peer lines are silently ignored — no -32700/-32600 frame is emitted."
+    }
+  ],
+  "x-notes": "Sent only after the client enables approvalRequests in initialize."
+}

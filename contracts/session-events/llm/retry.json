@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/llm/retry.json",
+  "title": "llm/retry",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "llm/retry"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "description": "LlmRetryEventData — types.ts:16; 'always' mode carries no maxRetries.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "retryId": {
+              "$ref": "../../common/ids.json#/$defs/retryId"
+            },
+            "turn": {
+              "type": "integer"
+            },
+            "step": {
+              "type": "integer"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "mode": {
+              "const": "normal"
+            },
+            "policyKey": {
+              "type": "string"
+            },
+            "retry": {
+              "type": "integer"
+            },
+            "maxRetries": {
+              "type": "integer"
+            },
+            "delayMs": {
+              "type": "number"
+            },
+            "failure": {
+              "$ref": "../../common/llm.json#/$defs/llmFailure"
+            }
+          },
+          "required": [
+            "retryId",
+            "turn",
+            "step",
+            "provider",
+            "mode",
+            "policyKey",
+            "retry",
+            "maxRetries",
+            "delayMs",
+            "failure"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "retryId": {
+              "$ref": "../../common/ids.json#/$defs/retryId"
+            },
+            "turn": {
+              "type": "integer"
+            },
+            "step": {
+              "type": "integer"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "mode": {
+              "const": "always"
+            },
+            "policyKey": {
+              "type": "string"
+            },
+            "retry": {
+              "type": "integer"
+            },
+            "delayMs": {
+              "type": "number"
+            },
+            "failure": {
+              "$ref": "../../common/llm.json#/$defs/llmFailure"
+            }
+          },
+          "required": [
+            "retryId",
+            "turn",
+            "step",
+            "provider",
+            "mode",
+            "policyKey",
+            "retry",
+            "delayMs",
+            "failure"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/llm/llm-retry/src/types.ts:9",
+  "x-confidence": "exact"
+}

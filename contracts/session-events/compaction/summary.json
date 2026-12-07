@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/compaction/summary.json",
+  "title": "compaction/summary",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. Intersection with a rawOutput/llmStreamCall union; llmStreamCall is true iff rawOutput required.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "compaction/summary"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "compactionId": {
+              "$ref": "../../common/ids.json#/$defs/compactionId"
+            },
+            "sourceCommandId": {
+              "$ref": "../../common/ids.json#/$defs/commandId"
+            },
+            "summary": {
+              "type": "array",
+              "items": {
+                "$ref": "../../common/message.json#/$defs/contentBlock"
+              }
+            },
+            "shadowedRange": {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "$ref": "../../common/ids.json#/$defs/sessionSeq"
+                },
+                "end": {
+                  "$ref": "../../common/ids.json#/$defs/sessionSeq"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "additionalProperties": false
+            },
+            "shadowedSeqs": {
+              "type": "array",
+              "items": {
+                "$ref": "../../common/ids.json#/$defs/sessionSeq"
+              }
+            },
+            "shadowedTokenCount": {
+              "type": "number"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "maxTokens": {
+              "type": "number"
+            },
+            "usage": {
+              "$ref": "../../common/message.json#/$defs/tokenUsage"
+            }
+          },
+          "required": [
+            "compactionId",
+            "summary",
+            "shadowedRange",
+            "shadowedSeqs",
+            "shadowedTokenCount",
+            "provider",
+            "model"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rawOutput": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "../../common/message.json#/$defs/contentBlock"
+                  }
+                },
+                "llmStreamCall": {
+                  "const": true
+                }
+              },
+              "required": [
+                "rawOutput",
+                "llmStreamCall"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "rawOutput": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "../../common/message.json#/$defs/contentBlock"
+                  }
+                }
+              },
+              "required": [],
+              "additionalProperties": true
+            }
+          ]
+        }
+      ]
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/compaction/compaction/src/types.ts:34",
+  "x-confidence": "exact",
+  "x-notes": "Intersection with a rawOutput/llmStreamCall union; llmStreamCall is true iff rawOutput required."
+}

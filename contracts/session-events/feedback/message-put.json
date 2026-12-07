@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/feedback/message-put.json",
+  "title": "feedback/message-put",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "feedback/message-put"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "../../common/ids.json#/$defs/sessionId"
+        },
+        "item": {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "$ref": "../../common/ids.json#/$defs/messageId"
+            },
+            "rating": {
+              "enum": [
+                "positive",
+                "negative"
+              ]
+            },
+            "note": {
+              "type": "string"
+            },
+            "category": {
+              "enum": [
+                "task-result",
+                "instruction-following",
+                "product-interaction",
+                "service-stability",
+                "resource-cost",
+                "security-privacy-permission",
+                "other"
+              ]
+            },
+            "version": {
+              "$ref": "../../common/ids.json#/$defs/messageFeedbackVersion"
+            },
+            "createdAt": {
+              "type": "integer",
+              "description": "Unix epoch milliseconds (Host-assigned creation time)."
+            },
+            "updatedAt": {
+              "type": "integer",
+              "description": "Unix epoch milliseconds of the most recent material update."
+            }
+          },
+          "required": [
+            "messageId",
+            "rating",
+            "version",
+            "createdAt",
+            "updatedAt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sessionId",
+        "item"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/feedback/message-feedback/src/types.ts:56",
+  "x-confidence": "exact",
+  "x-notes": "MessageFeedbackItem: messageId, rating, note?, category?, version, createdAt, updatedAt (message-feedback/src/types.ts:20)."
+}

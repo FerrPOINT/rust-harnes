@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/llm/retry-started.json",
+  "title": "llm/retry-started",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "llm/retry-started"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "retryId": {
+          "$ref": "../../common/ids.json#/$defs/retryId"
+        },
+        "turn": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "retry": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "retryId",
+        "turn",
+        "step",
+        "retry"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/llm/llm-retry/src/types.ts:11",
+  "x-confidence": "exact"
+}

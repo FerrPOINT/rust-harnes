@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/jsonrpc/session-query-completed.json",
+  "title": "session.query.completed",
+  "description": "Server-to-client JSON-RPC notification (no id, no response).",
+  "x-direction": "notification (server-to-client)",
+  "x-source": "packages/sdk/protocol/src/types.ts:205",
+  "x-confidence": "exact",
+  "params": {
+    "type": "object",
+    "properties": {
+      "sessionId": {
+        "$ref": "../common/ids.json#/$defs/sessionId"
+      },
+      "commandId": {
+        "$ref": "../common/ids.json#/$defs/commandId"
+      },
+      "finalResponse": {
+        "type": "string"
+      },
+      "finishReason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "sessionId",
+      "commandId",
+      "finalResponse",
+      "finishReason"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "x-notes": "Completion of a command query, including model activity and automatic goal rounds it starts."
+}

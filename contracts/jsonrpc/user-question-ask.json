@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/jsonrpc/user-question-ask.json",
+  "title": "user-question/ask",
+  "description": "JSON-RPC 2.0 method, newline-delimited over stdio (JsonRpcLineTransport, sdk/protocol/src/transport.ts).",
+  "x-direction": "server-to-client (host)",
+  "x-source": "packages/sdk/protocol/src/types.ts:36",
+  "x-confidence": "exact",
+  "params": {
+    "type": "object",
+    "properties": {
+      "requestId": {
+        "type": "string"
+      },
+      "sessionId": {
+        "type": "string"
+      },
+      "questions": {
+        "type": "array",
+        "items": {
+          "$ref": "../common/user-questions.json#/$defs/item"
+        }
+      }
+    },
+    "required": [
+      "requestId",
+      "sessionId",
+      "questions"
+    ],
+    "additionalProperties": false
+  },
+  "result": {
+    "description": "SdkUserQuestionResult — host answers or explicit dismissal.",
+    "anyOf": [
+      {
+        "$ref": "../common/user-questions.json#/$defs/answer"
+      },
+      {
+        "type": "object",
+        "properties": {
+          "cancelled": {
+            "const": true
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "errors": [
+    {
+      "code": -32601,
+      "condition": "Method without a registered handler (transport.ts:235)."
+    },
+    {
+      "code": -32603,
+      "condition": "Handler failure; message carries the thrown Error text (transport.ts:242). Malformed peer lines are silently ignored — no -32700/-32600 frame is emitted."
+    }
+  ],
+  "x-notes": "Runtime-to-host request for structured user input."
+}

@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/common/ids.json",
+  "title": "Branded identities and scalar vocabulary",
+  "description": "TS branded types are plain strings/numbers at runtime (@deepseek-ai/dsh-brand). Each $def documents the brand owner; validation is the owning service's business.",
+  "$defs": {
+    "sessionId": {
+      "type": "string",
+      "description": "SessionId — packages/core/session/src/types.ts:23."
+    },
+    "sessionSeq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "SessionSeq — non-negative safe integer, packages/core/session/src/types.ts:35."
+    },
+    "sessionLogOffset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "SessionLogOffset — packages/core/session/src/types.ts:50."
+    },
+    "messageId": {
+      "type": "string",
+      "description": "MessageId (uuid) — packages/llm/llm/src/brand.ts."
+    },
+    "toolCallId": {
+      "type": "string",
+      "description": "ToolCallId — packages/llm/llm/src/brand.ts."
+    },
+    "providerRequestId": {
+      "type": "string",
+      "description": "ProviderRequestId — packages/llm/llm/src/brand.ts."
+    },
+    "reasoningEffortId": {
+      "type": "string",
+      "description": "ReasoningEffortId — packages/llm/llm/src/brand.ts."
+    },
+    "commandId": {
+      "type": "string",
+      "description": "CommandId — packages/interaction/commands/src/brand.ts."
+    },
+    "compactionId": {
+      "type": "string",
+      "description": "CompactionId — packages/compaction/compaction/src/brand.ts."
+    },
+    "approvalRequestId": {
+      "type": "string",
+      "description": "ApprovalRequestId — packages/interaction/user-approval/src/types.ts:17."
+    },
+    "jobId": {
+      "type": "string",
+      "description": "JobId — packages/jobs/jobs/src/brand.ts."
+    },
+    "retryId": {
+      "type": "string",
+      "description": "RetryId — packages/llm/llm-retry/src/brand.ts."
+    },
+    "workflowRunId": {
+      "type": "string",
+      "description": "WorkflowRunId — packages/workflow/workflow/src/types.ts:14."
+    },
+    "teamId": {
+      "type": "string",
+      "description": "TeamId — packages/team/agent-team/src/types.ts:8."
+    },
+    "teamTaskId": {
+      "type": "string",
+      "description": "TeamTaskId — packages/team/agent-team/src/types.ts:20."
+    },
+    "teamMessageId": {
+      "type": "string",
+      "description": "TeamMessageId — packages/team/agent-team/src/types.ts:32."
+    },
+    "goalId": {
+      "type": "string",
+      "description": "GoalId — packages/goal/goal/src/types.ts:17."
+    },
+    "scheduleId": {
+      "type": "string",
+      "description": "ScheduleId — packages/schedule/schedule/src (brand)."
+    },
+    "actionCardId": {
+      "type": "string",
+      "description": "ActionCardId — packages/interaction/action-cards/src/types.ts:12."
+    },
+    "attachmentId": {
+      "type": "string",
+      "description": "AttachmentId — packages/attachment/attachment/src/brand.ts; content-addressed ('sha256:...') for stored bytes."
+    },
+    "sessionTitleProviderId": {
+      "type": "string",
+      "description": "SessionTitleProviderId — packages/session/session-title/src/index.ts:43."
+    },
+    "messageFeedbackVersion": {
+      "type": "string",
+      "description": "MessageFeedbackVersion — packages/feedback/message-feedback/src/types.ts:14."
+    },
+    "timestampMs": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    }
+  }
+}

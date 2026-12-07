@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/jsonrpc/session-event.json",
+  "title": "session.event",
+  "description": "Server-to-client JSON-RPC notification (no id, no response).",
+  "x-direction": "notification (server-to-client)",
+  "x-source": "packages/sdk/protocol/src/types.ts:158",
+  "x-confidence": "exact",
+  "params": {
+    "type": "object",
+    "properties": {
+      "sessionId": {
+        "type": "string"
+      },
+      "event": {
+        "$ref": "../session-events/index.json"
+      }
+    },
+    "required": [
+      "sessionId",
+      "event"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "x-notes": "One session-log event, streamed as it is recorded, for every session in the runtime."
+}

@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/index.json",
+  "title": "SessionEvent",
+  "description": "Discriminated union over every known SessionEvent type (packages/core/session/src/types.ts:490; vocabulary of known-event-types.ts), PLUS the physical session header record (first row of a log) and the open plugin:* record variant. Events whose type is not in this union are rejected at restore unless the envelope carries ignorable: true; plugin:* records carry owner-validated payloads outside the core vocabulary.",
+  "anyOf": [
+    {
+      "$ref": "action-cards/decision.json"
+    },
+    {
+      "$ref": "agent-preset/selected.json"
+    },
+    {
+      "$ref": "agent/inbox/spliced.json"
+    },
+    {
+      "$ref": "approval/asked.json"
+    },
+    {
+      "$ref": "approval/decided.json"
+    },
+    {
+      "$ref": "approval/policy.json"
+    },
+    {
+      "$ref": "assistant/attempt.json"
+    },
+    {
+      "$ref": "assistant/message.json"
+    },
+    {
+      "$ref": "command/done.json"
+    },
+    {
+      "$ref": "command/run.json"
+    },
+    {
+      "$ref": "compaction/end.json"
+    },
+    {
+      "$ref": "compaction/prune.json"
+    },
+    {
+      "$ref": "compaction/start.json"
+    },
+    {
+      "$ref": "compaction/summary.json"
+    },
+    {
+      "$ref": "deliverables/presented.json"
+    },
+    {
+      "$ref": "developer/message.json"
+    },
+    {
+      "$ref": "feedback/message-delete.json"
+    },
+    {
+      "$ref": "feedback/message-put.json"
+    },
+    {
+      "$ref": "feedback/record.json"
+    },
+    {
+      "$ref": "goal/change.json"
+    },
+    {
+      "$ref": "hook/invoked.json"
+    },
+    {
+      "$ref": "hook/result.json"
+    },
+    {
+      "$ref": "image/offload.json"
+    },
+    {
+      "$ref": "job/registered.json"
+    },
+    {
+      "$ref": "job/settled.json"
+    },
+    {
+      "$ref": "llm/retry.json"
+    },
+    {
+      "$ref": "llm/retry-started.json"
+    },
+    {
+      "$ref": "model/selection.json"
+    },
+    {
+      "$ref": "permission/preset.json"
+    },
+    {
+      "$ref": "plan/mode.json"
+    },
+    {
+      "$ref": "request/context.json"
+    },
+    {
+      "$ref": "request/header.json"
+    },
+    {
+      "$ref": "sandbox/mode.json"
+    },
+    {
+      "$ref": "schedule/change.json"
+    },
+    {
+      "$ref": "session-log-deepseek/delivery-accepted.json"
+    },
+    {
+      "$ref": "session/end-seed.json"
+    },
+    {
+      "$ref": "session/title.json"
+    },
+    {
+      "$ref": "session/title-llm-request.json"
+    },
+    {
+      "$ref": "step/end.json"
+    },
+    {
+      "$ref": "step/start.json"
+    },
+    {
+      "$ref": "subagent/catalog.json"
+    },
+    {
+      "$ref": "subagent/descriptor.json"
+    },
+    {
+      "$ref": "subagent/model-selection-policy.json"
+    },
+    {
+      "$ref": "system/message.json"
+    },
+    {
+      "$ref": "team/member.json"
+    },
+    {
+      "$ref": "team/message/delivered.json"
+    },
+    {
+      "$ref": "team/message/queued.json"
+    },
+    {
+      "$ref": "team/mode.json"
+    },
+    {
+      "$ref": "team/task.json"
+    },
+    {
+      "$ref": "todo/write.json"
+    },
+    {
+      "$ref": "tool-workflow/agent-end.json"
+    },
+    {
+      "$ref": "tool-workflow/agent-start.json"
+    },
+    {
+      "$ref": "tool-workflow/run-end.json"
+    },
+    {
+      "$ref": "tool-workflow/run-start.json"
+    },
+    {
+      "$ref": "tool/call.json"
+    },
+    {
+      "$ref": "tool/ptc-dispatch.json"
+    },
+    {
+      "$ref": "tool/ptc-dispatch-start.json"
+    },
+    {
+      "$ref": "tool/result.json"
+    },
+    {
+      "$ref": "turn/end.json"
+    },
+    {
+      "$ref": "turn/start.json"
+    },
+    {
+      "$ref": "user/message.json"
+    },
+    {
+      "$ref": "web/deepseek-search-llm-request.json"
+    },
+    {
+      "$ref": "working-directory/change.json"
+    },
+    {
+      "$ref": "workspace-root/change.json"
+    },
+    {
+      "$ref": "workspace/changes.json"
+    },
+    {
+      "$ref": "session-header.json"
+    },
+    {
+      "$ref": "plugin-record.json"
+    }
+  ]
+}

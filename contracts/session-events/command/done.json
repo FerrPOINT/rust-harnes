@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/command/done.json",
+  "title": "command/done",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "command/done"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "../../common/ids.json#/$defs/commandId"
+        },
+        "kind": {
+          "enum": [
+            "success",
+            "error"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "sourceEventSeq": {
+          "$ref": "../../common/ids.json#/$defs/sessionSeq"
+        }
+      },
+      "required": [
+        "commandId",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/interaction/commands/src/types.ts:112",
+  "x-confidence": "exact"
+}

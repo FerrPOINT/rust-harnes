@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/team/message/queued.json",
+  "title": "team/message/queued",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. Historical mailbox enqueue.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "team/message/queued"
+    },
+    "seq": {
+      "$ref": "../../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 2
+        },
+        "teamId": {
+          "$ref": "../../../common/ids.json#/$defs/teamId"
+        },
+        "message": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "../../../common/ids.json#/$defs/teamMessageId"
+            },
+            "senderId": {
+              "$ref": "../../../common/ids.json#/$defs/sessionId"
+            },
+            "senderName": {
+              "type": "string"
+            },
+            "targetId": {
+              "$ref": "../../../common/ids.json#/$defs/sessionId"
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "../../../common/message.json#/$defs/contentBlock"
+              }
+            }
+          },
+          "required": [
+            "id",
+            "senderId",
+            "senderName",
+            "targetId",
+            "content"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "version",
+        "teamId",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/team/agent-team/src/types.ts:183",
+  "x-confidence": "exact",
+  "x-notes": "Historical mailbox enqueue."
+}

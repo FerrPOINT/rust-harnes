@@ -1,0 +1,629 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/common/message.json",
+  "title": "Conversation message vocabulary (dsh-llm + dsh-attachment)",
+  "$defs": {
+    "imageMediaType": {
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif"
+      ]
+    },
+    "imageAttachmentRef": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "$ref": "ids.json#/$defs/attachmentId"
+        },
+        "mediaType": {
+          "$ref": "message.json#/$defs/imageMediaType"
+        },
+        "bytes": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "originalDimensions": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "integer"
+            },
+            "height": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "attachmentId",
+        "mediaType",
+        "bytes",
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "fileAttachmentRef": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "$ref": "ids.json#/$defs/attachmentId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "bytes"
+      ],
+      "additionalProperties": false
+    },
+    "textBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "text"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "reasoningBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "reasoning"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "imageBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "image"
+        },
+        "attachment": {
+          "$ref": "message.json#/$defs/imageAttachmentRef"
+        },
+        "offloaded": {
+          "const": true
+        }
+      },
+      "required": [
+        "type",
+        "attachment"
+      ],
+      "additionalProperties": false
+    },
+    "fileBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "file"
+        },
+        "attachment": {
+          "$ref": "message.json#/$defs/fileAttachmentRef"
+        }
+      },
+      "required": [
+        "type",
+        "attachment"
+      ],
+      "additionalProperties": false
+    },
+    "toolCallBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "tool-call"
+        },
+        "id": {
+          "$ref": "ids.json#/$defs/toolCallId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "string",
+          "description": "Raw JSON string exactly as the model produced it (unparsed)."
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "toolAdditionBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "tool-addition"
+        },
+        "toolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "toolName"
+      ],
+      "additionalProperties": false,
+      "description": "Activates a tool definition from a referenced historical request header; `tool` is persistenceReserved (never present)."
+    },
+    "toolRemovalBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "tool-removal"
+        },
+        "toolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "toolName"
+      ],
+      "additionalProperties": false
+    },
+    "contentBlock": {
+      "description": "ContentBlock union (packages/llm/llm/src/types.ts:144 ContentBlockMap). Merge-extensible: plugins may add block types; consumers fall through unknowns.",
+      "anyOf": [
+        {
+          "$ref": "message.json#/$defs/textBlock"
+        },
+        {
+          "$ref": "message.json#/$defs/reasoningBlock"
+        },
+        {
+          "$ref": "message.json#/$defs/imageBlock"
+        },
+        {
+          "$ref": "message.json#/$defs/fileBlock"
+        },
+        {
+          "$ref": "message.json#/$defs/toolCallBlock"
+        },
+        {
+          "$ref": "message.json#/$defs/toolAdditionBlock"
+        },
+        {
+          "$ref": "message.json#/$defs/toolRemovalBlock"
+        }
+      ]
+    },
+    "systemPromptSectionState": {
+      "description": "SystemPromptSectionState — packages/llm/llm/src/message.ts:34.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "noticeIndex": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "state": {
+              "const": "active"
+            },
+            "order": {
+              "type": "number"
+            },
+            "contentIndex": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "state",
+            "order",
+            "contentIndex"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "noticeIndex": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "state": {
+              "const": "retired"
+            }
+          },
+          "required": [
+            "name",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "messageSource": {
+      "description": "MessageSource (packages/llm/llm/src/message.ts:135 MessageSourceMap). Merge-extensible: 30+ plugin kinds exist in-repo (goal, tool-registry, runtime-context, team-message, ...). Unknown kinds must be preserved; the open variant at the end admits them.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "user"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "model"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "replayState": {
+              "$ref": "json-value.json#/$defs/jsonValue"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "model"
+          ],
+          "additionalProperties": false,
+          "description": "ModelMessageSource + AssistantProviderMetadata."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "tool"
+            },
+            "callId": {
+              "$ref": "ids.json#/$defs/toolCallId"
+            }
+          },
+          "required": [
+            "kind",
+            "callId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "system-prompt"
+            },
+            "complete": {
+              "const": true
+            },
+            "reset": {
+              "const": true
+            },
+            "sections": {
+              "type": "array",
+              "items": {
+                "$ref": "message.json#/$defs/systemPromptSectionState"
+              }
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true,
+          "description": "Plugin-declared source kind (merge-extensible MessageSourceMap); may carry ContextFormed fields (form, sections, summary)."
+        }
+      ]
+    },
+    "userMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "ids.json#/$defs/messageId"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "message.json#/$defs/contentBlock"
+          }
+        },
+        "source": {
+          "$ref": "message.json#/$defs/messageSource"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "content",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "systemMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "const": "system"
+        },
+        "id": {
+          "$ref": "ids.json#/$defs/messageId"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "message.json#/$defs/contentBlock"
+          }
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "system-prompt"
+            },
+            "complete": {
+              "const": true
+            },
+            "reset": {
+              "const": true
+            },
+            "sections": {
+              "type": "array",
+              "items": {
+                "$ref": "message.json#/$defs/systemPromptSectionState"
+              }
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "content",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "developerMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "const": "developer"
+        },
+        "id": {
+          "$ref": "ids.json#/$defs/messageId"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "message.json#/$defs/contentBlock"
+          }
+        },
+        "source": {
+          "$ref": "message.json#/$defs/messageSource"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "content",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "assistantMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "const": "assistant"
+        },
+        "id": {
+          "$ref": "ids.json#/$defs/messageId"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "message.json#/$defs/contentBlock"
+          }
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "model"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "replayState": {
+              "$ref": "json-value.json#/$defs/jsonValue"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "model"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "content",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "toolResultMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "const": "tool"
+        },
+        "id": {
+          "$ref": "ids.json#/$defs/messageId"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "message.json#/$defs/contentBlock"
+          }
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "tool"
+            },
+            "callId": {
+              "$ref": "ids.json#/$defs/toolCallId"
+            }
+          },
+          "required": [
+            "kind",
+            "callId"
+          ],
+          "additionalProperties": false
+        },
+        "toolCallId": {
+          "$ref": "ids.json#/$defs/toolCallId"
+        },
+        "isError": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "content",
+        "source",
+        "toolCallId"
+      ],
+      "additionalProperties": false
+    },
+    "message": {
+      "description": "Any persisted conversation message, discriminated by role.",
+      "anyOf": [
+        {
+          "$ref": "message.json#/$defs/systemMessage"
+        },
+        {
+          "$ref": "message.json#/$defs/developerMessage"
+        },
+        {
+          "$ref": "message.json#/$defs/userMessage"
+        },
+        {
+          "$ref": "message.json#/$defs/assistantMessage"
+        },
+        {
+          "$ref": "message.json#/$defs/toolResultMessage"
+        }
+      ]
+    },
+    "tokenUsage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "number"
+        },
+        "outputTokens": {
+          "type": "number"
+        },
+        "totalTokens": {
+          "type": "number"
+        },
+        "cacheReadTokens": {
+          "type": "number"
+        },
+        "cacheWriteTokens": {
+          "type": "number"
+        },
+        "reasoningTokens": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens"
+      ],
+      "additionalProperties": false,
+      "description": "TokenUsage — packages/llm/llm/src/types.ts:182. Counts are disjoint: cached input is reported separately."
+    }
+  }
+}

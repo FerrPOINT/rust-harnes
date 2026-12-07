@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/session/title-llm-request.json",
+  "title": "session/title-llm-request",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "session/title-llm-request"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "titleProvider": {
+          "$ref": "../../common/ids.json#/$defs/sessionTitleProviderId"
+        },
+        "messageSeqs": {
+          "type": "array",
+          "items": {
+            "$ref": "../../common/ids.json#/$defs/sessionSeq"
+          }
+        },
+        "route": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "provider",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        "system": {
+          "type": "string"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "../../common/message.json#/$defs/message"
+          }
+        },
+        "maxTokens": {
+          "type": "number"
+        },
+        "reasoningEffort": {
+          "$ref": "../../common/ids.json#/$defs/reasoningEffortId"
+        }
+      },
+      "required": [
+        "titleProvider",
+        "messageSeqs",
+        "route",
+        "system",
+        "messages",
+        "maxTokens"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/session/session-title-llm/src/index.ts:63",
+  "x-confidence": "exact"
+}

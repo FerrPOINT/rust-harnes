@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/team/task.json",
+  "title": "team/task",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "team/task"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 2
+        },
+        "teamId": {
+          "$ref": "../../common/ids.json#/$defs/teamId"
+        },
+        "task": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "../../common/ids.json#/$defs/teamTaskId"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed",
+                "deleted"
+              ]
+            },
+            "ownerId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "ownerName": {
+              "type": "string"
+            },
+            "blockedBy": {
+              "type": "array",
+              "items": {
+                "$ref": "../../common/ids.json#/$defs/teamTaskId"
+              }
+            },
+            "writeScopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "id",
+            "revision",
+            "subject",
+            "description",
+            "status",
+            "blockedBy",
+            "writeScopes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "version",
+        "teamId",
+        "task"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/team/agent-team/src/types.ts:181",
+  "x-confidence": "exact"
+}

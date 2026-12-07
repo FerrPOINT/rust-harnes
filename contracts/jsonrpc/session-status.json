@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/jsonrpc/session-status.json",
+  "title": "session.status",
+  "description": "Server-to-client JSON-RPC notification (no id, no response).",
+  "x-direction": "notification (server-to-client)",
+  "x-source": "packages/sdk/protocol/src/types.ts:166",
+  "x-confidence": "exact",
+  "params": {
+    "type": "object",
+    "properties": {
+      "sessionId": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "idle",
+          "running"
+        ]
+      }
+    },
+    "required": [
+      "sessionId",
+      "status"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "x-notes": "Whole-agent lifecycle state after a transition."
+}

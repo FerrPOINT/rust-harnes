@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/schedule/change.json",
+  "title": "schedule/change",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. Historical: current releases neither append nor read these events into the Host task store.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "schedule/change"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "description": "ScheduleChange — types.ts:232. Historical version-1 Session-local reminder mutation; new tasks live in Host storage.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "operation": {
+              "const": "create"
+            },
+            "schedule": {
+              "description": "LegacyScheduleRecord — packages/schedule/schedule/src/types.ts:185 (v1 events; title may be absent).",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "../../common/ids.json#/$defs/scheduleId"
+                    },
+                    "kind": {
+                      "const": "after"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "afterSeconds": {
+                      "type": "integer"
+                    },
+                    "scheduledAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "prompt",
+                    "afterSeconds",
+                    "scheduledAt"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "../../common/ids.json#/$defs/scheduleId"
+                    },
+                    "kind": {
+                      "const": "at"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "scheduledAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "prompt",
+                    "scheduledAt"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "../../common/ids.json#/$defs/scheduleId"
+                    },
+                    "kind": {
+                      "const": "every"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "everySeconds": {
+                      "type": "integer"
+                    },
+                    "scheduledAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "prompt",
+                    "everySeconds",
+                    "scheduledAt"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "operation",
+            "schedule"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "operation": {
+              "const": "delete"
+            },
+            "id": {
+              "$ref": "../../common/ids.json#/$defs/scheduleId"
+            }
+          },
+          "required": [
+            "version",
+            "operation",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "operation": {
+              "const": "dispatch"
+            },
+            "id": {
+              "$ref": "../../common/ids.json#/$defs/scheduleId"
+            }
+          },
+          "required": [
+            "version",
+            "operation",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "operation": {
+              "const": "dispatch"
+            },
+            "id": {
+              "$ref": "../../common/ids.json#/$defs/scheduleId"
+            },
+            "acceptedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "operation",
+            "id",
+            "acceptedAt"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/schedule/schedule/src/types.ts:631",
+  "x-confidence": "exact",
+  "x-notes": "Historical: current releases neither append nor read these events into the Host task store."
+}

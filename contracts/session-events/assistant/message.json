@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/assistant/message.json",
+  "title": "assistant/message",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Surface event (SurfaceEventType): surfaceOp required; sourceEventSeqs forbidden (embeds its provider stream). Assistant surface events carry no sourceEventSeqs (stream embeds the provider record).",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "assistant/message"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "message": {
+          "$ref": "../../common/message.json#/$defs/assistantMessage"
+        },
+        "stream": {
+          "type": "array",
+          "items": {
+            "$ref": "../../common/llm.json#/$defs/assistantStreamRecord"
+          }
+        },
+        "usage": {
+          "$ref": "../../common/message.json#/$defs/tokenUsage"
+        },
+        "interrupted": {
+          "const": true
+        }
+      },
+      "required": [
+        "turn",
+        "step",
+        "message",
+        "stream"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    },
+    "surfaceOp": {
+      "description": "SurfaceOp — packages/core/session/src/types.ts:454. 'append' or a {op:'replace', startSeq, endSeq} span replacement.",
+      "anyOf": [
+        {
+          "const": "append"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "replace"
+            },
+            "startSeq": {
+              "$ref": "../../common/ids.json#/$defs/sessionSeq"
+            },
+            "endSeq": {
+              "$ref": "../../common/ids.json#/$defs/sessionSeq"
+            }
+          },
+          "required": [
+            "op",
+            "startSeq",
+            "endSeq"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data",
+    "surfaceOp"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/core/session/src/types.ts:333",
+  "x-confidence": "exact",
+  "x-notes": "Assistant surface events carry no sourceEventSeqs (stream embeds the provider record)."
+}

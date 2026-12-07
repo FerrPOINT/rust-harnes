@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/tool/result.json",
+  "title": "tool/result",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Surface event (SurfaceEventType): surfaceOp required; sourceEventSeqs optional. error allowed only when message.isError is true; meta is tool-owned but JSON-serializable.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tool/result"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "message": {
+          "$ref": "../../common/message.json#/$defs/toolResultMessage"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "code"
+          ],
+          "additionalProperties": false
+        },
+        "meta": {
+          "$ref": "../../common/json-value.json#/$defs/jsonValue"
+        }
+      },
+      "required": [
+        "turn",
+        "step",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    },
+    "surfaceOp": {
+      "description": "SurfaceOp — packages/core/session/src/types.ts:454. 'append' or a {op:'replace', startSeq, endSeq} span replacement.",
+      "anyOf": [
+        {
+          "const": "append"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "replace"
+            },
+            "startSeq": {
+              "$ref": "../../common/ids.json#/$defs/sessionSeq"
+            },
+            "endSeq": {
+              "$ref": "../../common/ids.json#/$defs/sessionSeq"
+            }
+          },
+          "required": [
+            "op",
+            "startSeq",
+            "endSeq"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "sourceEventSeqs": {
+      "type": "array",
+      "items": {
+        "$ref": "../../common/ids.json#/$defs/sessionSeq"
+      },
+      "minItems": 1,
+      "description": "Complete non-empty set of known earlier source-event seqs."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data",
+    "surfaceOp"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/core/session/src/types.ts:367",
+  "x-confidence": "exact",
+  "x-notes": "error allowed only when message.isError is true; meta is tool-owned but JSON-serializable."
+}

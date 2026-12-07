@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/session-header.json",
+  "title": "session header record (format v4)",
+  "description": "Physical header record — the first row of every session log; NOT a SessionEvent (absent from KNOWN_SESSION_EVENT_TYPES). Logical SessionHeader: packages/core/session/src/types.ts:97; v4 field validation: session-format-v3-to-v4/src/validation.ts:19 (assertReleasedV4Header); physical row keys including type:'session': session-format-v1-to-v2/src/codec.ts:19.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "session"
+    },
+    "version": {
+      "const": 4,
+      "description": "SESSION_FORMAT_VERSION — core/session/src/types.ts:92."
+    },
+    "id": {
+      "$ref": "../common/ids.json#/$defs/sessionId"
+    },
+    "createdAt": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix epoch milliseconds of session creation."
+    },
+    "cwd": {
+      "type": "string",
+      "description": "Canonical absolute working directory."
+    },
+    "parentSession": {
+      "$ref": "../common/ids.json#/$defs/sessionId"
+    },
+    "isSeeded": {
+      "type": "boolean",
+      "description": "Whether the log contains a fork-inherited event prefix."
+    },
+    "origin": {
+      "enum": [
+        "subagent",
+        "side"
+      ]
+    },
+    "delegationDepth": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "agentPreset": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "version",
+    "id",
+    "createdAt",
+    "isSeeded",
+    "delegationDepth"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/session/session-format-v3-to-v4/src/validation.ts:19",
+  "x-confidence": "exact",
+  "x-notes": "delegationDepth is optional on the logical SessionHeader type but required by assertReleasedV4Header; schema follows the released v4 reader."
+}

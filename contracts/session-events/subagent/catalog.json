@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/subagent/catalog.json",
+  "title": "subagent/catalog",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "subagent/catalog"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "description": "SubagentCatalogEvent — catalog.ts:32. Versioned parent-owned catalog entry; runtime zod schema is strict on keys per variant.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 0
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "one-shot"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 0
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "continuable"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "one-shot"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "continuable"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "unknown"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 2
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "external"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 3
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "continuable"
+            },
+            "label": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode",
+            "label",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 3
+            },
+            "childId": {
+              "$ref": "../../common/ids.json#/$defs/sessionId"
+            },
+            "childCreatedAt": {
+              "type": "integer"
+            },
+            "mode": {
+              "const": "external"
+            },
+            "label": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "childId",
+            "childCreatedAt",
+            "mode",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/subagent/subagent/src/catalog.ts:52",
+  "x-confidence": "exact"
+}

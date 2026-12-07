@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/jsonrpc/subagent-finished.json",
+  "title": "subagent.finished",
+  "description": "Server-to-client JSON-RPC notification (no id, no response).",
+  "x-direction": "notification (server-to-client)",
+  "x-source": "packages/sdk/protocol/src/types.ts:182",
+  "x-confidence": "exact",
+  "params": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string"
+      },
+      "agentId": {
+        "type": "string"
+      },
+      "parentSessionId": {
+        "type": "string"
+      },
+      "childSessionId": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "ok",
+          "error"
+        ]
+      },
+      "stopReason": {
+        "enum": [
+          "completed",
+          "aborted",
+          "error",
+          "max-tokens",
+          "refusal"
+        ]
+      },
+      "lastAssistantMessage": {
+        "type": "array",
+        "items": {
+          "$ref": "../common/message.json#/$defs/contentBlock"
+        }
+      }
+    },
+    "required": [
+      "provider",
+      "agentId",
+      "parentSessionId",
+      "childSessionId",
+      "status",
+      "stopReason"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "x-notes": "In-process subagent run ended; remote runs are not reported."
+}

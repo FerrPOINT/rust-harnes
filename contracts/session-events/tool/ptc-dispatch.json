@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/tool/ptc-dispatch.json",
+  "title": "tool/ptc-dispatch",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present. PtcDispatchEventData — types.ts:21.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tool/ptc-dispatch"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "rootCallId": {
+          "$ref": "../../common/ids.json#/$defs/toolCallId"
+        },
+        "parentCallId": {
+          "$ref": "../../common/ids.json#/$defs/toolCallId"
+        },
+        "subCallId": {
+          "$ref": "../../common/ids.json#/$defs/toolCallId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "$ref": "../../common/json-value.json#/$defs/jsonValue"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "../../common/message.json#/$defs/contentBlock"
+          }
+        },
+        "meta": {
+          "$ref": "../../common/json-value.json#/$defs/jsonValue"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "code"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "rootCallId",
+        "parentCallId",
+        "subCallId",
+        "name",
+        "arguments",
+        "isError",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/core/tool-registry-ptc/src/types.ts:61",
+  "x-confidence": "exact",
+  "x-notes": "PtcDispatchEventData — types.ts:21."
+}

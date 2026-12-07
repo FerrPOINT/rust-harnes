@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/job/registered.json",
+  "title": "job/registered",
+  "description": "SessionEvent envelope — packages/core/session/src/types.ts:490. Log-only event: surfaceOp/sourceEventSeqs never present.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job/registered"
+    },
+    "seq": {
+      "$ref": "../../common/ids.json#/$defs/sessionSeq"
+    },
+    "time": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "$ref": "../../common/ids.json#/$defs/jobId"
+        },
+        "owner": {
+          "$ref": "../../common/ids.json#/$defs/sessionId"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "toolCall": {
+          "type": "object",
+          "properties": {
+            "callId": {
+              "$ref": "../../common/ids.json#/$defs/toolCallId"
+            },
+            "rootCallId": {
+              "$ref": "../../common/ids.json#/$defs/toolCallId"
+            }
+          },
+          "required": [
+            "callId",
+            "rootCallId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "jobId",
+        "owner",
+        "kind",
+        "label",
+        "startedAt"
+      ],
+      "additionalProperties": false
+    },
+    "ignorable": {
+      "const": true,
+      "description": "Marks an event a reader may safely skip when it does not recognize type. Absent means required."
+    }
+  },
+  "required": [
+    "type",
+    "seq",
+    "time",
+    "data"
+  ],
+  "additionalProperties": false,
+  "x-source": "packages/jobs/jobs/src/types.ts:59",
+  "x-confidence": "exact"
+}
