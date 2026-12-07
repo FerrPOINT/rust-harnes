@@ -12,3 +12,7 @@
 - План переписывания DeepSeek Harness на Rust с декомпозицией на задачи
   сабагентов (docs/plans/PLAN.md).
 - Скелет cargo workspace: 9 crate'ов `dsh-*`, гейты fmt/clippy/test.
+- Контракты `contracts/`: 65 типов SessionEvent + header + plugin-record,
+  JSON-RPC поверхность; проверены на golden-корпусе (фаза 0, T0.1).
+- Golden-корпус `fixtures/`: 59 сценариев, 4071 событие, форматы v0-v4
+  (фаза 0, T0.2).
