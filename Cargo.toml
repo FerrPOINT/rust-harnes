@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dsh-protocol",
+    "crates/dsh-session",
+    "crates/dsh-events",
+    "crates/dsh-llm",
+    "crates/dsh-tools",
+    "crates/dsh-loop",
+    "crates/dsh-sdk-server",
+    "crates/dsh-cli",
+    "crates/dsh-bridge",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE"
+repository = "https://github.com/FerrPOINT/rust-harnes"
+
+[workspace.dependencies]
+dsh-protocol = { path = "crates/dsh-protocol" }
+dsh-session = { path = "crates/dsh-session" }
+dsh-events = { path = "crates/dsh-events" }
+dsh-llm = { path = "crates/dsh-llm" }
+dsh-tools = { path = "crates/dsh-tools" }
+dsh-loop = { path = "crates/dsh-loop" }
+dsh-sdk-server = { path = "crates/dsh-sdk-server" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "uuid", "chrono", "json", "migrate", "derive"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+jsonschema = "0.30"
