@@ -16,3 +16,7 @@
   JSON-RPC поверхность; проверены на golden-корпусе (фаза 0, T0.1).
 - Golden-корпус `fixtures/`: 59 сценариев, 4071 событие, форматы v0-v4
   (фаза 0, T0.2).
+- Crate `dsh-protocol`: типы SessionEvent/SessionRecord/JSON-RPC по контрактам
+  (T1.0).
+- Crate `dsh-events`: типизированные домены событий, Emitter/Serial/Waterfall
+  (T1.2).
