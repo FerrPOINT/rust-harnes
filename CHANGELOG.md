@@ -22,3 +22,6 @@
   (T1.2).
 - Crate `dsh-tools`: scoped registry, guarded pipeline, approval seam,
   golden-replay по фикстурам (T1.4).
+- Crate `dsh-llm`: DeepSeek provider (Anthropic Messages поверх SSE),
+  retry-политика, BlockAssembler, meter estimate/turn_usage (T1.3).
+  Live e2e против реального API — открытый gate (нет ключа в среде).
