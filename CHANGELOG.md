@@ -20,3 +20,5 @@
   (T1.0).
 - Crate `dsh-events`: типизированные домены событий, Emitter/Serial/Waterfall
   (T1.2).
+- Crate `dsh-tools`: scoped registry, guarded pipeline, approval seam,
+  golden-replay по фикстурам (T1.4).
