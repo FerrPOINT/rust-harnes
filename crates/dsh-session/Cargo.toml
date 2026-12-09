@@ -5,3 +5,15 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+sqlx = { workspace = true }
+# sha2 is not a workspace dependency: only this crate needs it, to reproduce the
+# TS v2→v3 migration's `v2-to-v3-system-<sha256hex>` message ids bit-exactly
+# (MIT OR Apache-2.0, RustCrypto).
+sha2 = "0.10"
