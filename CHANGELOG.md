@@ -25,3 +25,6 @@
 - Crate `dsh-llm`: DeepSeek provider (Anthropic Messages поверх SSE),
   retry-политика, BlockAssembler, meter estimate/turn_usage (T1.3).
   Live e2e против реального API — открытый gate (нет ключа в среде).
+- Crate `dsh-session`: JSONL/SQLite store-бэкенды, миграции v0→v4,
+  проекции inbox/stats/turn-outline (T1.1). Gate: 29 тестов, 88 legacy
+  fixtures мигрированы (1938 событий), 66 v4 fixtures round-trip.
