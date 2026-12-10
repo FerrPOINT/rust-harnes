@@ -40,3 +40,9 @@
   контрактный replay `snapshots/sdk` через stdlib python-клиент (26 проверок).
   Отступления D1–D12 зафиксированы в README crate; live-прогон против
   провайдера — открытый gate.
+- Crate `dsh-snapshot-parity`: порт нормализаторов session-snapshot
+  (normalize.ts, redactSessionSnapshotIds) и раннер replay записанных
+  sdk-снапшотов против реального бинаря dsh-sdk-server по stdio JSON-RPC
+  (T2.2). Корпус фазы 2 (multi-turn, serial-created,
+  session-title-after-turn) проходит с задокументированными oracle-drops
+  D1–D5/D12/P1–P4; полный корпус разблокируется инструментами фазы 3.
