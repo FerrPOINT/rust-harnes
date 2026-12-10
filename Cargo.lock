@@ -484,6 +484,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsh-snapshot-parity"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "dsh-tools"
 version = "0.1.0"
 dependencies = [
