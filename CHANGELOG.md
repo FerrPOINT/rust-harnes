@@ -33,3 +33,10 @@
   retry/repair/title, serial `agent/created`, shutdown-wait (T1.5).
   Gate: 20 тестов, replay 4 golden-сессий. Compaction/subagents — открытые
   задачи следующих этапов.
+- Crate `dsh-sdk-server`: JSON-RPC SDK-сервер (stdio + WebSocket RFC 6455),
+  8 методов sdk-профиля с ленивым созданием сессий, уведомления
+  `session.event`/`session.status` в порядке коммита, approval-мост,
+  replay-провайдер, коды ошибок идентичны TS (T2.1). Gate: 21 тест +
+  контрактный replay `snapshots/sdk` через stdlib python-клиент (26 проверок).
+  Отступления D1–D12 зафиксированы в README crate; live-прогон против
+  провайдера — открытый gate.
