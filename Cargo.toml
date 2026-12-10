@@ -11,6 +11,7 @@ members = [
     "crates/dsh-cli",
     "crates/dsh-bridge",
     "crates/dsh-snapshot-parity",
+    "crates/dsh-fs",
 ]
 
 [workspace.package]

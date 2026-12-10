@@ -1,0 +1,10 @@
+[package]
+name = "dsh-fs"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tokio.workspace = true
