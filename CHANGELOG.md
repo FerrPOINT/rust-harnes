@@ -28,3 +28,8 @@
 - Crate `dsh-session`: JSONL/SQLite store-бэкенды, миграции v0→v4,
   проекции inbox/stats/turn-outline (T1.1). Gate: 29 тестов, 88 legacy
   fixtures мигрированы (1938 событий), 66 v4 fixtures round-trip.
+- Crate `dsh-loop`: turn/step драйвер (claim → pre-step → prepareCall →
+  stream → tool calls → step/end), durable inbox, batch tool calls,
+  retry/repair/title, serial `agent/created`, shutdown-wait (T1.5).
+  Gate: 20 тестов, replay 4 golden-сессий. Compaction/subagents — открытые
+  задачи следующих этапов.
