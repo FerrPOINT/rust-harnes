@@ -46,3 +46,9 @@
   (T2.2). Корпус фазы 2 (multi-turn, serial-created,
   session-title-after-turn) проходит с задокументированными oracle-drops
   D1–D5/D12/P1–P4; полный корпус разблокируется инструментами фазы 3.
+- Crate `dsh-cli`: бинарь `dsh-rs` — профили headless (один прогон задачи
+  через dsh-loop + dsh-llm, текстовый и `--json` вывод) и sdk (stdio
+  JSON-RPC через публичный API dsh-sdk-server), validated TOML-конфиг
+  (deny_unknown_fields, fails loud), exit codes 0/1/2 (T2.3). Без Cordis
+  plugin loader — сознательное упрощение. Gate: 8 unit + 8 e2e против
+  loopback SSE мок-модели; live API — ручной открытый gate.
