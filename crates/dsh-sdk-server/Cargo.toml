@@ -5,3 +5,29 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-protocol.workspace = true
+dsh-session.workspace = true
+dsh-events.workspace = true
+dsh-llm.workspace = true
+dsh-tools.workspace = true
+dsh-loop.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+clap.workspace = true
+tracing-subscriber.workspace = true
+# Cancellation tokens shared with dsh-llm provider calls (precedent: dsh-loop).
+tokio-util = "0.7"
+# WebSocket handshake accept hash (RFC 6455) and frame masking base; no
+# framework dependency (offline-resolvable versions already in the lockfile).
+sha1 = "0.10"
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# Scratch directories for wire-test session stores.
+tempfile = "3"
