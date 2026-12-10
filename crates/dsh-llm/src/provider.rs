@@ -64,7 +64,12 @@ pub struct PreparedLlmCall {
 }
 
 impl PreparedLlmCall {
-    pub(crate) fn new(
+    /// Materialize one prepared call for its owning provider instance.
+    ///
+    /// `owner` is the provider-instance token the serving adapter compares in
+    /// `stream`; out-of-crate providers (test doubles, alternative adapters)
+    /// pass their own instance id.
+    pub fn new(
         owner: u64,
         config: LlmCallConfig,
         retry_policy: ResolvedRetryPolicy,
@@ -123,7 +128,12 @@ pub struct ChunkStream {
 }
 
 impl ChunkStream {
-    pub(crate) fn new(
+    /// A stream over one producer task feeding one channel; dropping the
+    /// stream aborts the producer.
+    ///
+    /// Public so out-of-crate providers (test doubles, alternative adapters)
+    /// can serve the same carrier.
+    pub fn new(
         rx: mpsc::Receiver<Result<StreamChunk, LlmError>>,
         producer: tokio::task::JoinHandle<()>,
     ) -> Self {

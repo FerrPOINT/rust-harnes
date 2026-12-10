@@ -5,3 +5,26 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-protocol.workspace = true
+dsh-session.workspace = true
+dsh-events.workspace = true
+dsh-llm.workspace = true
+dsh-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+# Regex-based title/context text normalization (precedent: dsh-llm).
+regex = "1"
+# Cancellation tokens shared with dsh-llm provider calls (precedent: dsh-llm).
+tokio-util = "0.7"
+# FuturesUnordered for the overlapping tool-dispatch pool (borrowed pipeline).
+futures = "0.3"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# Scratch directories for replay-harness session stores.
+tempfile = "3"
