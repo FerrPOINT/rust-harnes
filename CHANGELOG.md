@@ -85,3 +85,12 @@
   токены — эвристика dsh-llm (T3.5). Gate: 39 тестов, golden replay
   manual-compact (span 8..11) и minimal-image-compaction (span 5..6).
   Интеграция в dsh-loop — отдельная задача координатора.
+- Crate `dsh-web`: модельные web-инструменты web_search/web_fetch (порт
+  packages/web) с выбором провайдера — deepseek-search-api (QPS 5/с,
+  merge/dedup), deepseek-fetch-api и plain http (лимиты 5 MiB/100k chars/
+  30s/5 same-origin редиректов). Регистрация всегда; без креда — вызов
+  падает WEB_PROVIDER_CREDENTIAL_MISSING до отправки запроса; приоритет
+  credential: literal api_key → env → ошибка (T3.6). Gate: 40 тестов,
+  golden web-search-endpoint-guidance (byte-compare) и
+  web-fetch-transport-failure (WEB_FETCH_CONNECTION_INTERRUPTED).
+  Открыто: Messages provider, billing, turndown GFM, классификация errno.
