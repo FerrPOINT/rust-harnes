@@ -52,3 +52,10 @@
   (deny_unknown_fields, fails loud), exit codes 0/1/2 (T2.3). Без Cordis
   plugin loader — сознательное упрощение. Gate: 8 unit + 8 e2e против
   loopback SSE мок-модели; live API — ручной открытый gate.
+- Crate `dsh-fs`: модельные fs-инструменты read/write/edit/glob/grep
+  (порт packages/fs tool-fs + tool-fs-search), policy границы workspace
+  (fails loud), bounded read-окна, Myers diff, детерминированный порядок
+  glob/grep, spill-хуки; регистрация через публичный API dsh-tools (T3.1).
+  Gate: 48 тестов, golden replay TS-снапшотов fs-read/write/edit/
+  delete-recreate/glob-sampling. Открыто: observation-policy, apply_patch,
+  sandbox escalation, remote environments.
