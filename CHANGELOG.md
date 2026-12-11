@@ -71,3 +71,10 @@
   Gate: 36 тестов, побайтовый golden replay todo-write, plan-review (все три
   исхода) и goal-rounds. Открыто: команды /plan и /goal, goal-round-драйвер
   (интеграция agent-loop), секции системного промпта.
+- Crate `dsh-mcp`: MCP-клиент — stdio и streamable-http транспорты,
+  handshake 2025-06-18, tools/list с пагинацией, McpTool-адаптация в
+  dsh-tools registry (mcp__<server>__<name>), McpManager с двухфазным
+  connect и откатом namespace (T3.4). Собственный минимальный JSON-RPC
+  клиент (rmcp недоступен офлайн). Gate: 32 теста на loopback fixtures,
+  golden tool-schemas из snapshots/sdk/mcp-manager. Открыто: reconnect
+  supervisor, OAuth, валидация structuredContent по outputSchema.
