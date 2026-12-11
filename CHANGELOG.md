@@ -78,3 +78,10 @@
   клиент (rmcp недоступен офлайн). Gate: 32 теста на loopback fixtures,
   golden tool-schemas из snapshots/sdk/mcp-manager. Открыто: reconnect
   supervisor, OAuth, валидация structuredContent по outputSchema.
+- Crate `dsh-compaction`: стратегии compaction-basic (resolve конфига с
+  TS-инвариантами, выбор диапазона с защитой системной головы и балансом
+  tool-пар, побайтовое обрамление summary, shrink-проверка) и
+  tool-result-pruner (бюджеты threshold/head/tail, Unicode-safe резка);
+  токены — эвристика dsh-llm (T3.5). Gate: 39 тестов, golden replay
+  manual-compact (span 8..11) и minimal-image-compaction (span 5..6).
+  Интеграция в dsh-loop — отдельная задача координатора.
