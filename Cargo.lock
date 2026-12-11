@@ -402,6 +402,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsh-compaction"
+version = "0.1.0"
+dependencies = [
+ "dsh-llm",
+ "dsh-protocol",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "dsh-events"
 version = "0.1.0"
 dependencies = [

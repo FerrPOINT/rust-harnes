@@ -5,6 +5,8 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
-
-[dev-dependencies]
-tokio.workspace = true
+dsh-protocol.workspace = true
+dsh-llm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
