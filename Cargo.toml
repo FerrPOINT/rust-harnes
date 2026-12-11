@@ -17,6 +17,7 @@ members = [
     "crates/dsh-mcp",
     "crates/dsh-compaction",
     "crates/dsh-web",
+    "crates/dsh-skill",
 ]
 
 [workspace.package]
