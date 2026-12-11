@@ -59,3 +59,9 @@
   Gate: 48 тестов, golden replay TS-снапшотов fs-read/write/edit/
   delete-recreate/glob-sampling. Открыто: observation-policy, apply_patch,
   sandbox escalation, remote environments.
+- Crate `dsh-shell`: persistent bash-инструмент (порт packages/shell +
+  subprocess): request/spec split, маркерный протокол `bash --norc` на
+  scope, bounded stream capture с двухуровневым spill, таймауты через
+  kill+пересоздание, словарь ошибок и рендеринг идентичны TS (T3.2).
+  Gate: 35 тестов, golden replay bash-tool-turn и bash-spill. Открыто:
+  sandbox escalation (T3.8), background jobs, remote environments.
