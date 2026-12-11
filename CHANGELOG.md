@@ -65,3 +65,9 @@
   kill+пересоздание, словарь ошибок и рендеринг идентичны TS (T3.2).
   Gate: 35 тестов, golden replay bash-tool-turn и bash-spill. Открыто:
   sandbox escalation (T3.8), background jobs, remote environments.
+- Crate `dsh-todo-plan-goal`: todo_write с parallel-политикой, plan fold
+  (stateVersion 5) с трейтом PlanReviewer, строгий goal fold с CAS-мутациями
+  и авторитетом хода из лога; 5 инструментов через dsh-tools registry (T3.3).
+  Gate: 36 тестов, побайтовый golden replay todo-write, plan-review (все три
+  исхода) и goal-rounds. Открыто: команды /plan и /goal, goal-round-драйвер
+  (интеграция agent-loop), секции системного промпта.
