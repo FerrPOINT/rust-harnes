@@ -471,6 +471,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsh-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "dsh-protocol",
+ "dsh-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "dsh-protocol"
 version = "0.1.0"
 dependencies = [

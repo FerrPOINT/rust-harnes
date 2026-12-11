@@ -5,6 +5,17 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-protocol.workspace = true
+dsh-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = "3"
