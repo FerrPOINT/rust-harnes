@@ -13,6 +13,7 @@ members = [
     "crates/dsh-snapshot-parity",
     "crates/dsh-fs",
     "crates/dsh-shell",
+    "crates/dsh-todo-plan-goal",
 ]
 
 [workspace.package]
