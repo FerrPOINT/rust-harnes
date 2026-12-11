@@ -16,6 +16,7 @@ members = [
     "crates/dsh-todo-plan-goal",
     "crates/dsh-mcp",
     "crates/dsh-compaction",
+    "crates/dsh-web",
 ]
 
 [workspace.package]
