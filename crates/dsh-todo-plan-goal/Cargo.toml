@@ -5,6 +5,16 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-protocol.workspace = true
+dsh-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+# Fresh goal ids and deferred-context message ids (precedent: dsh-fs, dsh-shell).
+uuid.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
