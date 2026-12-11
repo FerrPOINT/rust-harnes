@@ -508,6 +508,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsh-remote"
+version = "0.1.0"
+
+[[package]]
 name = "dsh-sandbox"
 version = "0.1.0"
 

@@ -19,6 +19,7 @@ members = [
     "crates/dsh-web",
     "crates/dsh-skill",
     "crates/dsh-sandbox",
+    "crates/dsh-remote",
 ]
 
 [workspace.package]
