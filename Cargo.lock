@@ -577,6 +577,19 @@ dependencies = [
 [[package]]
 name = "dsh-skill"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "dsh-protocol",
+ "dsh-tools",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "dsh-snapshot-parity"
