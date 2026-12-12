@@ -94,3 +94,12 @@
   golden web-search-endpoint-guidance (byte-compare) и
   web-fetch-transport-failure (WEB_FETCH_CONNECTION_INTERRUPTED).
   Открыто: Messages provider, billing, turndown GFM, классификация errno.
+- Crate `dsh-skill`: загрузка SKILL.md, discovery по семи корням
+  (ранги 100–600, сортировка (rank, providerOrder, localOrder), first-wins),
+  типизированные ошибки SKILL_*, модельный инструмент skill и функции
+  каталога с sha256-digest (T3.7). Минимальный YAML-парсер frontmatter
+  вместо serde_yaml (отсутствует в lockfile) — подмножество YAML 1.2 core,
+  остальное отклоняется громко. Gate: 66 unit + golden replay
+  session/skill-load (байт-в-байт). Открыто: Cordis scope layers, кэш
+  каталога и skills/change, watchers, non-local environments, слушатели
+  agent/pre-step (гейт dsh-loop), presentCall, AbortSignal.
