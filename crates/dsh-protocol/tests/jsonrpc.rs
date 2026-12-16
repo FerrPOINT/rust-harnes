@@ -147,6 +147,12 @@ fn approval_result_and_user_question_result() {
         serde_json::from_value(json!({"answers": [{"id": "q1", "selected": ["yes"]}]}))
             .expect("answer parses");
     assert!(matches!(answered, UserQuestionResult::Answer(_)));
+    assert!(
+        serde_json::from_value::<UserQuestionResult>(json!({"answers": [
+            {"id": "q1", "selected": ["yes"], "custom": null}
+        ]}))
+        .is_err()
+    );
 
     let cancelled: UserQuestionResult =
         serde_json::from_value(json!({"cancelled": true})).expect("cancel parses");

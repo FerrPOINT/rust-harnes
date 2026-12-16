@@ -6,6 +6,9 @@
 //! adapter registry (`LlmRuntime`) is not part of this crate: consumers hold a
 //! provider instance per route and dispatch through this trait.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -14,8 +17,16 @@ use dsh_protocol::ids::SessionId;
 use dsh_protocol::llm::{LlmCallConfig, LlmCallConfigAdapterDefaults, StreamChunk, ToolSchema};
 use dsh_protocol::message::Message;
 
+use crate::deepseek::SessionLogSource;
 use crate::error::LlmError;
 use crate::retry::ResolvedRetryPolicy;
+
+static NEXT_PROVIDER_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
+/// Allocate an owner token for a provider instance that prepares model calls.
+pub fn provider_instance_id() -> u64 {
+    NEXT_PROVIDER_INSTANCE.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Display metadata for one provider route (`LlmProviderInfo`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +72,7 @@ pub struct PreparedLlmCall {
     retry_policy: ResolvedRetryPolicy,
     adapter_defaults: LlmCallConfigAdapterDefaults,
     context_window: Option<i64>,
+    pub(crate) session_log: Option<Arc<dyn SessionLogSource>>,
 }
 
 impl PreparedLlmCall {
@@ -82,12 +94,24 @@ impl PreparedLlmCall {
             retry_policy,
             adapter_defaults,
             context_window,
+            session_log: None,
         }
+    }
+
+    /// Attach the live journal. Only an eligible DeepSeek route reads it.
+    pub fn with_session_log(mut self, source: Arc<dyn SessionLogSource>) -> Self {
+        self.session_log = Some(source);
+        self
     }
 
     /// The effective config with any adapter-owned default materialized.
     pub fn config(&self) -> &LlmCallConfig {
         &self.config
+    }
+
+    /// Check the instance token before consuming this prepared call.
+    pub fn belongs_to(&self, owner: u64) -> bool {
+        self.owner == owner
     }
 
     /// The retry policy captured with the serving provider.
@@ -168,6 +192,11 @@ impl Drop for ChunkStream {
 pub trait LlmProvider: Send + Sync {
     /// Display metadata of the route this instance serves.
     fn provider_info(&self) -> LlmProviderInfo;
+
+    /// Whether this route explicitly declares image input for the exact model.
+    fn supports_image_input(&self, _model: &str) -> bool {
+        false
+    }
 
     /// The provider-owned retry policy captured with this instance (already
     /// resolved; omission at configuration time selected the normal defaults).

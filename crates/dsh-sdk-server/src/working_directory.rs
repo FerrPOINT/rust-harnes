@@ -3,19 +3,47 @@
 //! composition needs (no `working-directory/access` waterfall, no tool
 //! environment selection, no service disposal signal).
 //!
-//! Paths are lexically normalized absolute paths, as `path.resolve` produces
-//! them in TS; symlinks are not resolved (TS `fs.processPath` does not
-//! canonicalize either).
+//! Client-visible paths use lexical absolute spelling. Operations open
+//! directories through the session's original workspace capability.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
-use dsh_loop::LoopSession;
+use dsh_fs::{FsError, FsTools};
 use dsh_loop::driver::Agent;
-use dsh_protocol::events::{SessionEventKind, WorkspaceRootChangeData};
+use dsh_loop::{LoopSession, session::Workspace};
+use dsh_protocol::events::{SessionEventKind, WorkspaceEnvironment, WorkspaceRootChangeData};
 use dsh_protocol::ids::MessageId;
 use dsh_protocol::message::{ContentBlock, MessageSource, UserMessage, UserRole};
+use dsh_protocol::session::SessionRecord;
+use dsh_session::SessionHandle;
 
 use crate::error::SdkError;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod ssh;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use ssh::{SshProfile, SshWorkspace};
+
+/// Fail before recovery opens a remote log through the local composition.
+pub async fn validate_local_session(handle: &dyn SessionHandle) -> Result<(), SdkError> {
+    validate_local_records(&handle.read(0, None).await?)
+}
+
+pub(crate) fn validate_local_records(records: &[SessionRecord]) -> Result<(), SdkError> {
+    if records.iter().any(|record| {
+        matches!(record,
+            SessionRecord::Event(event) if matches!(&event.kind,
+                SessionEventKind::WorkspaceRootChange(workspace) if workspace.environment.is_some()
+            )
+        )
+    }) {
+        return Err(SdkError::validation(
+            "session requires a remote working environment",
+        ));
+    }
+    Ok(())
+}
 
 /// `JSON.stringify` of one string (used verbatim in the TS message texts).
 pub fn json_quote(text: &str) -> String {
@@ -54,69 +82,139 @@ pub fn resolve_path(base: &str, path: &str) -> String {
     normalize(&joined).to_string_lossy().into_owned()
 }
 
-fn is_directory(path: &str) -> bool {
-    std::fs::metadata(path)
-        .map(|metadata| metadata.is_dir())
-        .unwrap_or(false)
+/// File access rooted at the directory originally granted to a session.
+pub struct WorkspaceFiles {
+    origin: PathBuf,
+    tools: FsTools,
 }
 
-/// The owner of one session's directory state: the live directory and the
-/// immutable origin recorded in the session header.
+impl WorkspaceFiles {
+    /// Original path granted to the session.
+    pub(crate) fn origin(&self) -> &Path {
+        &self.origin
+    }
+
+    pub(crate) fn file_tools(&self) -> &FsTools {
+        &self.tools
+    }
+
+    /// Open the original workspace once for the lifetime of the agent.
+    pub fn new(origin: &Path) -> Result<Self, FsError> {
+        Ok(Self {
+            origin: origin.to_owned(),
+            tools: FsTools::new(origin)?,
+        })
+    }
+
+    /// Physical workspace identity, independent of the client-visible spelling.
+    pub fn canonical_root(&self) -> &Path {
+        self.tools.workspace_policy().canonical_root()
+    }
+
+    /// Bind tools to a recorded working directory within the original workspace.
+    pub fn at(&self, cwd: &str) -> Result<FsTools, FsError> {
+        let relative =
+            Path::new(cwd)
+                .strip_prefix(&self.origin)
+                .map_err(|_| FsError::OutsideRoot {
+                    root: self.origin.display().to_string(),
+                    path: cwd.to_string(),
+                })?;
+        self.tools.in_subdirectory(&relative.to_string_lossy())
+    }
+}
+
+/// Serializes host directory operations for one session.
 pub struct WorkingDirectory {
-    /// Effective directory (follows `workspace-root/change`).
-    current: std::sync::Mutex<String>,
-    /// The header's original project directory.
-    origin: String,
+    changes: tokio::sync::Mutex<()>,
+    owner: WorkspaceOwner,
+}
+
+enum WorkspaceOwner {
+    Local(Arc<WorkspaceFiles>),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Ssh(Arc<SshWorkspace>),
 }
 
 impl WorkingDirectory {
-    /// A directory state starting at the session's origin directory.
-    pub fn new(origin: String) -> Self {
+    pub(crate) fn new(files: Arc<WorkspaceFiles>) -> Self {
         Self {
-            current: std::sync::Mutex::new(origin.clone()),
-            origin,
+            changes: tokio::sync::Mutex::new(()),
+            owner: WorkspaceOwner::Local(files),
         }
     }
 
-    /// The live directory (`get`, without filesystem I/O).
-    pub fn current(&self) -> String {
-        self.current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn ssh(workspace: Arc<SshWorkspace>) -> Self {
+        Self {
+            changes: tokio::sync::Mutex::new(()),
+            owner: WorkspaceOwner::Ssh(workspace),
+        }
     }
 
-    fn move_to(&self, directory: &str) -> Option<String> {
-        let mut current = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if *current == directory {
-            return None;
+    async fn resolve_directory(
+        &self,
+        workspace: &Workspace,
+        path: &str,
+        cwd: Option<&str>,
+    ) -> Result<Option<String>, SdkError> {
+        match &self.owner {
+            WorkspaceOwner::Local(files) => {
+                if workspace.environment.is_some() {
+                    return Err(SdkError::validation(
+                        "session requires a remote working environment",
+                    ));
+                }
+                let directory =
+                    cwd.map_or_else(|| path.to_owned(), |base| resolve_path(base, path));
+                match files.at(&directory) {
+                    Ok(_) => Ok(Some(directory)),
+                    Err(FsError::NotFound { .. }) => Ok(None),
+                    Err(error) => Err(SdkError::validation(error.to_string())),
+                }
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            WorkspaceOwner::Ssh(ssh) => {
+                ssh.check_step(workspace)?;
+                ssh.directory(path, cwd).await
+            }
         }
-        let previous = std::mem::replace(&mut *current, directory.to_string());
-        Some(previous)
     }
 
     /// Read the effective directory, recovering a disappeared one to the
     /// original project (`ensure`). The committed session records the
     /// recovery.
     pub async fn ensure(&self, session: &LoopSession, agent: &Agent) -> Result<String, SdkError> {
-        let current = self.current();
-        if is_directory(&current) {
-            return Ok(current);
+        let _operation = self.changes.lock().await;
+        let directory = session.workspace().await?;
+        if self
+            .resolve_directory(&directory, &directory.current, None)
+            .await?
+            .is_some()
+        {
+            return Ok(directory.current);
         }
-        let original = self.origin.clone();
-        if !is_directory(&original) {
+        if self
+            .resolve_directory(&directory, &directory.origin, None)
+            .await?
+            .is_none()
+        {
             return Err(SdkError::validation(format!(
-                "working-directory: directory does not exist: {}; the current working directory \
-                 {} is also unavailable",
-                json_quote(&original),
-                json_quote(&current)
+                "working-directory: directory does not exist: {}; the current working directory {} is also unavailable",
+                json_quote(&directory.origin),
+                json_quote(&directory.current)
             )));
         }
-        self.commit(session, agent, &original, true).await?;
-        Ok(original)
+        Self::commit(
+            session,
+            agent,
+            &directory.current,
+            &directory.origin,
+            directory.environment.as_ref(),
+            true,
+        )
+        .await?;
+        Ok(directory.origin)
     }
 
     /// Move the effective directory (`set`): `path` may be absolute or
@@ -132,14 +230,26 @@ impl WorkingDirectory {
                 "working-directory: path must not be empty",
             ));
         }
-        let directory = resolve_path(&self.current(), path);
-        if !is_directory(&directory) {
-            return Err(SdkError::validation(format!(
-                "working-directory: directory does not exist: {}",
-                json_quote(path)
-            )));
-        }
-        self.commit(session, agent, &directory, false).await?;
+        let _operation = self.changes.lock().await;
+        let current = session.workspace().await?;
+        let directory = self
+            .resolve_directory(&current, path, Some(&current.current))
+            .await?
+            .ok_or_else(|| {
+                SdkError::validation(format!(
+                    "working-directory: directory does not exist: {}",
+                    json_quote(path)
+                ))
+            })?;
+        Self::commit(
+            session,
+            agent,
+            &current.current,
+            &directory,
+            current.environment.as_ref(),
+            false,
+        )
+        .await?;
         Ok(directory)
     }
 
@@ -147,20 +257,24 @@ impl WorkingDirectory {
     /// (`commit`): the durable change precedes the notice, and a notice
     /// failure is warned, never fatal.
     async fn commit(
-        &self,
         session: &LoopSession,
         agent: &Agent,
+        previous: &str,
         directory: &str,
+        environment: Option<&WorkspaceEnvironment>,
         recovered: bool,
     ) -> Result<(), SdkError> {
-        let Some(previous) = self.move_to(directory) else {
+        if previous == directory {
             return Ok(());
-        };
+        }
         session
             .append(
                 SessionEventKind::WorkspaceRootChange(WorkspaceRootChangeData {
                     cwd: directory.to_string(),
-                    environment: None,
+                    environment: environment.map(|env| WorkspaceEnvironment {
+                        id: env.id.clone(),
+                        cwd: directory.to_string(),
+                    }),
                 }),
                 None,
                 None,
@@ -169,13 +283,13 @@ impl WorkingDirectory {
         let text = if recovered {
             format!(
                 "The working directory {} is unavailable. The working directory is now {}.",
-                json_quote(&previous),
+                json_quote(previous),
                 json_quote(directory)
             )
         } else {
             format!(
                 "The working directory changed from {} to {}.",
-                json_quote(&previous),
+                json_quote(previous),
                 json_quote(directory)
             )
         };

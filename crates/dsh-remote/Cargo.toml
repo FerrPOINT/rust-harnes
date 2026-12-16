@@ -5,3 +5,31 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+dsh-fs.workspace = true
+dsh-protocol.workspace = true
+dsh-sandbox.workspace = true
+dsh-skill.workspace = true
+dsh-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url = "2.5"
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "pty", "termios", "stdio", "fs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+base64 = "0.22"
+dsh-attachment.workspace = true
+sha2 = "0.10"
+tempfile = "3"
+tokio-util = "0.7"
+
+[dev-dependencies]
+tempfile = "3"

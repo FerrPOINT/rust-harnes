@@ -12,17 +12,26 @@
 //! notifications.
 //!
 //! Sessions are driven by `dsh-loop` agents over a `dsh-session` JSONL
-//! store; model calls go through the composed `dsh-llm` providers. Slash
-//! commands, subagents, compaction, user questions, and the attachment store
-//! are not part of the ported composition (see the crate README for the
-//! deviations).
+//! store; model calls go through the composed `dsh-llm` providers. The
+//! session journal references images stored in `dsh-attachment`.
 
 pub mod approval;
+pub mod commands;
 pub mod composition;
 pub mod error;
+mod fleet_interactions;
+mod fleet_process;
+mod fleet_workflow;
+mod goal;
+mod plan;
 pub mod prompt;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod ptc;
+mod questions;
 pub mod replay;
 pub mod server;
+mod skills;
+pub mod subagents;
 pub mod transport;
 pub mod websocket;
 pub mod working_directory;

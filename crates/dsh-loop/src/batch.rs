@@ -10,7 +10,7 @@ use dsh_protocol::ids::{MessageId, SessionSeq, ToolCallId};
 use dsh_protocol::message::UserMessage;
 use dsh_tools::{
     CancelToken, PreparedToolCall, ScheduledToolResult, ScopeId, ToolExecution, ToolExecutionInput,
-    ToolExecutionResult, ToolFailure, ToolPipeline, ToolRegistry, ToolStep,
+    ToolExecutionResult, ToolFailure, ToolPipeline, ToolStep,
 };
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
@@ -92,16 +92,13 @@ fn parse_arguments(raw: &str) -> serde_json::Value {
 /// `pipeline.executionMode`: whether the call may overlap others. A failed or
 /// empty resolution is exclusive; preparation repeats the lookup and settles
 /// the call with its failure.
-fn is_parallel(registry: &ToolRegistry, input: &ToolBatchInput, call: &ToolBatchCall) -> bool {
-    let arguments = parse_arguments(&call.arguments);
-    let resolved = match registry.get(&call.name, input.agent_scope) {
-        Ok(Some(entry)) => match &input.tool_step {
-            Some(step) if !step.declares(entry.as_ref()) => None,
-            _ => Some(entry),
-        },
-        Ok(None) | Err(_) => None,
-    };
-    resolved.is_some_and(|tool| tool.is_concurrency_safe(&arguments))
+fn is_parallel(pipeline: &ToolPipeline<'_>, input: &ToolBatchInput, call: &ToolBatchCall) -> bool {
+    pipeline.is_concurrency_safe(
+        &call.name,
+        &parse_arguments(&call.arguments),
+        input.agent_scope,
+        input.tool_step.as_deref(),
+    )
 }
 
 struct Settlement {
@@ -255,10 +252,7 @@ async fn fill_pool<'a>(
         // Re-read later modes after ordered commits so registry changes can
         // create a barrier.
         let next_call = &group[state.next_to_start];
-        if state.next_to_start > 0
-            && mode_parallel
-            && !is_parallel(pipeline.registry(), input, next_call)
-        {
+        if state.next_to_start > 0 && mode_parallel && !is_parallel(pipeline, input, next_call) {
             break;
         }
         state.call_seqs[state.next_to_start] = settlement.start(next_call).await?;
@@ -375,7 +369,7 @@ pub async fn execute_tool_batch(
     while next < input.calls.len() {
         // Commit before classifying again so registry changes affect unstarted calls.
         let first = &input.calls[next];
-        let mode_parallel = is_parallel(pipeline.registry(), &input, first);
+        let mode_parallel = is_parallel(pipeline, &input, first);
         let group = if mode_parallel {
             &input.calls[next..]
         } else {

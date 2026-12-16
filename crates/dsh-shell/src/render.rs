@@ -4,11 +4,11 @@
 //! `streamText`): stdout, then a marked stderr section, then the
 //! timeout/signal/exit markers. Non-zero exits are reported, not errored —
 //! the model decides how to react; only infrastructure failures surface as
-//! `isError` results. The sandbox denial markers are not ported (sandbox is
-//! track T3.8), and the `stopped` marker belongs to the unported jobs
-//! registry.
+//! `isError` results. A file denial includes the enforcing mode and the
+//! escalation hint when the session can request approval.
 
 use crate::shell::ShellRunResult;
+use dsh_sandbox::{escalation_hint_marker, sandbox_denial_marker};
 
 /// One collected stream of a finished run (the TS `CollectedOutput`): the
 /// retained tail, whether bytes were dropped, and the full-stream spill file
@@ -44,7 +44,7 @@ fn stream_text(output: &CollectedOutput) -> String {
 /// `renderResult`, without the sandbox and stopped markers): the output body
 /// (or `(no output)`), then the timeout and exit markers, each on its own
 /// line.
-pub fn render_result(result: &ShellRunResult) -> String {
+pub fn render_result(result: &ShellRunResult, allow_escalation: bool) -> String {
     let out = stream_text(&result.stdout);
     let err = stream_text(&result.stderr);
 
@@ -62,6 +62,12 @@ pub fn render_result(result: &ShellRunResult) -> String {
     }
 
     let mut markers: Vec<String> = Vec::new();
+    if let Some(mode) = result.sandbox_denial {
+        markers.push(sandbox_denial_marker(mode));
+        if allow_escalation {
+            markers.push(escalation_hint_marker("command"));
+        }
+    }
     // Keep the exit marker last (the TS presentation parse anchors there).
     // A command may trap termination and exit 0 after the timeout; still
     // report the interruption.
@@ -91,6 +97,7 @@ mod tests {
 
     fn run(stdout: &str, stderr: &str, exit_code: Option<i32>, timed_out: bool) -> ShellRunResult {
         ShellRunResult {
+            sandbox_denial: None,
             cwd: "/work".to_string(),
             exit_code,
             signal: None,
@@ -113,7 +120,7 @@ mod tests {
     #[test]
     fn clean_success_is_the_output_verbatim() {
         assert_eq!(
-            render_result(&run("TERMINAL_OK\n", "", Some(0), false)),
+            render_result(&run("TERMINAL_OK\n", "", Some(0), false), false),
             "TERMINAL_OK\n"
         );
     }
@@ -121,7 +128,7 @@ mod tests {
     #[test]
     fn stderr_gets_a_marked_section() {
         assert_eq!(
-            render_result(&run("out\n", "err\n", Some(0), false)),
+            render_result(&run("out\n", "err\n", Some(0), false), false),
             "out\n[stderr]\nerr\n"
         );
     }
@@ -129,7 +136,7 @@ mod tests {
     #[test]
     fn nonzero_exit_is_reported_not_errored() {
         assert_eq!(
-            render_result(&run("", "", Some(3), false)),
+            render_result(&run("", "", Some(3), false), false),
             "(no output)\n[exit code: 3]"
         );
     }
@@ -137,7 +144,7 @@ mod tests {
     #[test]
     fn timeout_marks_the_interruption() {
         assert_eq!(
-            render_result(&run("", "", None, true)),
+            render_result(&run("", "", None, true), false),
             "(no output)\n[timed out after 120000ms]\n[exit code: null]"
         );
     }
@@ -148,7 +155,7 @@ mod tests {
         result.stdout.truncated = true;
         result.stdout.spill_path = Some("/spill/abc-bash-stdout.txt".to_string());
         assert_eq!(
-            render_result(&result),
+            render_result(&result, false),
             "tail-bytes\n[output truncated; full output: /spill/abc-bash-stdout.txt]"
         );
     }
@@ -158,7 +165,7 @@ mod tests {
         let mut result = run("", "", Some(0), false);
         result.stdout.truncated = true;
         assert_eq!(
-            render_result(&result),
+            render_result(&result, false),
             "[output truncated; full output: (unavailable)]"
         );
     }
@@ -168,8 +175,20 @@ mod tests {
         let mut result = run("", "", None, false);
         result.signal = Some("SIGKILL".to_string());
         assert_eq!(
-            render_result(&result),
+            render_result(&result, false),
             "(no output)\n[killed by signal: SIGKILL]"
         );
+    }
+
+    #[test]
+    fn offers_a_retry_only_when_the_session_can_ask() {
+        let mut result = run("", "Read-only file system", Some(1), false);
+        result.sandbox_denial = Some(dsh_protocol::events::SandboxMode::ReadOnly);
+        let denied = render_result(&result, false);
+        assert!(denied.contains("[sandbox: file access denied under read-only mode]"));
+        assert!(!denied.contains("escalation available"));
+        let ask = render_result(&result, true);
+        assert!(ask.contains("[sandbox: escalation available"));
+        assert!(ask.ends_with("[exit code: 1]"));
     }
 }

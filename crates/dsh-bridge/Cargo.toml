@@ -1,7 +1,0 @@
-[package]
-name = "dsh-bridge"
-version.workspace = true
-edition.workspace = true
-license-file.workspace = true
-
-[dependencies]

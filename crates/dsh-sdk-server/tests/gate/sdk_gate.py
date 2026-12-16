@@ -109,7 +109,7 @@ def is_capture(text):
 
 def compare(expected, actual, cwd, bindings, path):
     if isinstance(expected, str):
-        # D3: the ported registry is empty; the tools key is not compared.
+        # D3: compare the SDK scenario independently of the tool inventory.
         if expected == "{{tools}}":
             return
         if expected == "{{system}}":
@@ -295,7 +295,7 @@ class StdioClient:
 
 
 def spawn_server(sessions_dir, script, extra_args=()):
-    command = [BIN, "--sessions", sessions_dir, "--replay", script, *extra_args]
+    command = [BIN, "--sessions", sessions_dir, "--permission-mode", "danger-full-access", "--replay", script, *extra_args]
     return subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
@@ -461,21 +461,28 @@ def stdio_text_turn_pass(workdir):
 
 def stdio_resume_pass(workdir, sessions):
     print("stdio: resume across processes")
-    script = os.path.join(workdir, "replay-empty.json")
+    script = os.path.join(workdir, "replay-resume.json")
+    write_replay_script(golden_lines("text-turn"), script)
     workspace = os.path.join(workdir, "workspace-replay")
+    path = find_session_log(sessions)
+    original = read_jsonl(path)
     proc = spawn_server(sessions, script)
     try:
         client = StdioClient(proc)
         client.call_ok("initialize", initialize_params(workspace))
-        error = client.call_err("session/resume", {"sessionId": "sdk-gate"})
-        check(
-            error["message"] == 'session/resume is not available in this port: dsh-loop does not '
-            'restore persisted sessions (session "sdk-gate")',
-            "resume of a persisted session fails loud",
-            json.dumps(error),
-        )
+        result = client.call_ok("session/resume", {"sessionId": "sdk-gate"})
+        check(result.get("result") == {}, "resume of a persisted session")
+        client.call_ok("session/prompt", {
+            "sessionId": "sdk-gate",
+            "contentBlocks": [{"type": "text", "text": "Reply with exactly: SDK snapshot OK"}],
+        })
+        client.call_ok("session/wait", {"sessionId": "sdk-gate"})
         client.call_ok("shutdown", {})
         expect_exit_zero(proc, "stdio resume")
+        current = read_jsonl(path)
+        check(current[:len(original)] == original, "resumed session preserves its log prefix")
+        turns = [line["data"]["turn"] for line in current if line.get("type") == "turn/end"]
+        check(turns == [1, 2, 3], "turn sequence continues after restart", str(turns))
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -573,7 +580,18 @@ def websocket_pass(workdir):
     proc = spawn_server(sessions, script, extra_args=["--listen", f"127.0.0.1:{port}"])
     try:
         # A garbage handshake is rejected and does not consume the client slot.
-        bad = socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT)
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            try:
+                bad = socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT)
+                break
+            except ConnectionRefusedError as error:
+                if proc.poll() is not None:
+                    stderr = proc.stderr.read().decode("utf-8", errors="replace")
+                    raise AssertionError(f"WebSocket server exited during startup: {stderr}") from error
+                if time.monotonic() >= deadline:
+                    raise AssertionError("WebSocket server did not start before the gate deadline") from error
+                time.sleep(0.02)
         bad.sendall(b"GET / HTTP/1.0\r\n\r\n")
         response = bad.recv(4096)
         check(response.startswith(b"HTTP/1.1 400"), "garbage handshake rejected", repr(response))

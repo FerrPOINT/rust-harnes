@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::const_str::const_string;
+use crate::fleet::{FleetInteraction, FleetInteractionClosed};
 use crate::ids::{
     ActionCardId, ApprovalRequestId, CommandId, CompactionId, GoalId, JobId,
     MessageFeedbackVersion, MessageId, ReasoningEffortId, RetryId, ScheduleId, SessionId,
@@ -66,8 +67,7 @@ pub struct SurfaceOpReplace {
 
 /// A session event: envelope plus discriminated payload.
 ///
-/// Deserializing an unknown `type` is an error (unknown variant); `plugin:*`
-/// records are handled by [`crate::session::PluginRecord`] at the line level.
+/// The journal admits unknown extensions through [`crate::session::SessionRecord`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionEvent {
     /// Position in the physical log (dense from 0 after the header row).
@@ -94,7 +94,7 @@ pub struct SessionEvent {
     pub kind: SessionEventKind,
 }
 
-/// The 65 session event types of the core vocabulary
+/// The session event types supported by the runtime
 /// (`KNOWN_SESSION_EVENT_TYPES`), discriminated by `type` with the payload in
 /// `data`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +157,12 @@ pub enum SessionEventKind {
     /// `feedback/record` — free-form feedback.
     #[serde(rename = "feedback/record")]
     FeedbackRecord(FeedbackRecordData),
+    /// `fleet/interaction-closed` — audit of an answered or withdrawn wait.
+    #[serde(rename = "fleet/interaction-closed")]
+    FleetInteractionClosed(FleetInteractionClosed),
+    /// `fleet/interaction-requested` — a live run opened an interaction.
+    #[serde(rename = "fleet/interaction-requested")]
+    FleetInteractionRequested(FleetInteraction),
     /// `goal/change` — goal mutation.
     #[serde(rename = "goal/change")]
     GoalChange(GoalChangeData),
@@ -299,7 +305,7 @@ pub enum SessionEventKind {
 
 impl SessionEventKind {
     /// Every `type` discriminator of the union, in `index.json` order.
-    pub const ALL_TYPES: [&'static str; 65] = [
+    pub const ALL_TYPES: [&'static str; 67] = [
         "action-cards/decision",
         "agent-preset/selected",
         "agent/inbox/spliced",
@@ -319,6 +325,8 @@ impl SessionEventKind {
         "feedback/message-delete",
         "feedback/message-put",
         "feedback/record",
+        "fleet/interaction-closed",
+        "fleet/interaction-requested",
         "goal/change",
         "hook/invoked",
         "hook/result",
@@ -1231,6 +1239,17 @@ pub enum SandboxMode {
     /// Unrestricted.
     #[serde(rename = "danger-full-access")]
     DangerFullAccess,
+}
+
+impl SandboxMode {
+    /// Stable mode spelling used by permission presets and configuration.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::DangerFullAccess => "danger-full-access",
+        }
+    }
 }
 
 /// Payload of `sandbox/mode`.

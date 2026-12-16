@@ -3,11 +3,9 @@
 //! turn-action extraction of the TS snapshot driver (`sdkActions` of
 //! `snapshots/sdk/sdk.snapshot.ts`).
 //!
-//! Only the extraction path the phase-2 corpus uses is ported: embedded
-//! `data.stream` records of `assistant/message` and `assistant/attempt`
-//! events, copied verbatim into the `--replay` script. Replay overrides,
-//! synthetic compaction streams, and command actions are out of scope (the
-//! corpus has none).
+//! Embedded Assistant streams are carried verbatim. Completed compaction
+//! calls are reconstructed from their recorded output at the same position
+//! in the model-call sequence.
 
 use serde_json::{Value, json};
 
@@ -24,6 +22,12 @@ pub fn derive_replay_script(raw_log: &str) -> Result<Value, ParityError> {
     let mut streams: Vec<Value> = Vec::new();
     for record in &records {
         let record_type = record.get("type").and_then(Value::as_str);
+        if record_type == Some("compaction/summary") {
+            if record["data"]["llmStreamCall"] == true {
+                streams.push(compaction_stream(&record["data"])?);
+            }
+            continue;
+        }
         if record_type != Some("assistant/message") && record_type != Some("assistant/attempt") {
             continue;
         }
@@ -59,26 +63,54 @@ pub fn derive_replay_script(raw_log: &str) -> Result<Value, ParityError> {
     Ok(json!({ "streams": streams }))
 }
 
-/// The model id the fixture's root request routed to (`request/header`).
-pub fn fixture_model(raw_log: &str) -> Result<String, ParityError> {
-    let records = parse_jsonl(raw_log, "<replay-input>")?;
-    for record in &records {
-        if record.get("type").and_then(Value::as_str) != Some("request/header") {
-            continue;
-        }
-        if let Some(model) = record
-            .get("data")
-            .and_then(|data| data.get("header"))
-            .and_then(|header| header.get("config"))
-            .and_then(|config| config.get("model"))
-            .and_then(Value::as_str)
-        {
-            return Ok(model.to_string());
-        }
+/// Canonical successful stream from the complete, persisted summary output.
+fn compaction_stream(data: &Value) -> Result<Value, ParityError> {
+    let output = data["rawOutput"].as_array().ok_or_else(|| {
+        ParityError::Replay("compaction/summary marks an LLM stream call without rawOutput".into())
+    })?;
+    let mut records = Vec::new();
+    let mut push = |chunk: Value| {
+        records.push(json!({"type": "chunk", "time": 0, "chunk": chunk}));
+    };
+    for (index, block) in output.iter().enumerate() {
+        let block_type = block["type"]
+            .as_str()
+            .ok_or_else(|| ParityError::Replay("compaction rawOutput block has no type".into()))?;
+        push(json!({"type":"block-start","index":index,"blockType":block_type}));
+        push(json!({"type":"block-end","index":index,"block":block}));
     }
-    Err(ParityError::Replay(
-        "the fixture carries no request/header config".to_string(),
-    ))
+    if let Some(usage) = data.get("usage") {
+        push(json!({"type":"usage","usage":usage}));
+    }
+    push(json!({"type":"finish","reason":{"kind":"stop"}}));
+    Ok(Value::Array(records))
+}
+
+/// Initial profile settings recorded by the fixture.
+pub struct FixtureProfile {
+    /// Model routed by the first request.
+    pub model: String,
+    /// File policy of the recorded session.
+    pub sandbox_mode: String,
+}
+
+/// Extract the runtime inputs shared by command-bearing and prompt-only fixtures.
+pub fn fixture_profile(raw_log: &str) -> Result<FixtureProfile, ParityError> {
+    let records = parse_jsonl(raw_log, "<replay-input>")?;
+    let model = records
+        .iter()
+        .filter(|record| record["type"] == "request/header")
+        .find_map(|record| record["data"]["header"]["config"]["model"].as_str())
+        .ok_or_else(|| ParityError::Replay("the fixture carries no request/header model".into()))?;
+    let sandbox_mode = records
+        .iter()
+        .filter(|record| record["type"] == "sandbox/mode")
+        .find_map(|record| record["data"]["mode"].as_str())
+        .ok_or_else(|| ParityError::Replay("the fixture carries no initial sandbox/mode".into()))?;
+    Ok(FixtureProfile {
+        model: model.to_owned(),
+        sandbox_mode: sandbox_mode.to_owned(),
+    })
 }
 
 /// One turn of the recorded SDK conversation (`SdkAction` for turn actions).
@@ -89,17 +121,44 @@ pub struct TurnAction {
     /// The user-authored prompt content blocks of the turn, when the turn was
     /// driven by one.
     pub content: Option<Vec<Value>>,
+    /// Explicit caller zone, if the authored message carries one.
+    pub time_zone: Option<String>,
 }
 
-/// Extract turn actions in recorded order (`sdkActions`, turn actions only;
-/// the corpus has no standalone commands).
-pub fn sdk_actions(raw_log: &str) -> Result<Vec<TurnAction>, ParityError> {
+/// A recorded caller input.
+#[derive(Debug, Clone)]
+pub enum SdkAction {
+    /// An ordinary model turn.
+    Turn(TurnAction),
+    /// A native user command issued between model turns.
+    StandaloneCommand(String),
+}
+
+/// Extract caller inputs in chronological order. In-turn commands belong to
+/// the scenario's own runtime hooks.
+pub fn sdk_actions(
+    raw_log: &str,
+    replay_standalone_commands: bool,
+) -> Result<Vec<SdkAction>, ParityError> {
     let records = parse_jsonl(raw_log, "<replay-input>")?;
     let mut actions = Vec::new();
     let mut current: Option<TurnAction> = None;
     for record in &records {
         let record_type = record.get("type").and_then(Value::as_str);
         match record_type {
+            Some("command/run") if replay_standalone_commands && current.is_none() => {
+                let data = &record["data"];
+                if data["source"]["kind"] != "user" {
+                    continue;
+                }
+                let name = data["name"].as_str().ok_or_else(|| {
+                    ParityError::Replay("standalone command/run has no name".into())
+                })?;
+                let args = data["args"].as_str().ok_or_else(|| {
+                    ParityError::Replay("standalone command/run has no string arguments".into())
+                })?;
+                actions.push(SdkAction::StandaloneCommand(format!("/{name}{args}")));
+            }
             Some("turn/start") => {
                 let turn = record
                     .get("data")
@@ -109,6 +168,7 @@ pub fn sdk_actions(raw_log: &str) -> Result<Vec<TurnAction>, ParityError> {
                 current = Some(TurnAction {
                     turn,
                     content: None,
+                    time_zone: None,
                 });
             }
             Some("user/message") => {
@@ -126,11 +186,14 @@ pub fn sdk_actions(raw_log: &str) -> Result<Vec<TurnAction>, ParityError> {
                     && is_user
                 {
                     action.content = Some(content.clone());
+                    action.time_zone = record["data"]["source"]["clientTimeZone"]
+                        .as_str()
+                        .map(str::to_owned);
                 }
             }
             Some("turn/end") => {
                 if let Some(action) = current.take() {
-                    actions.push(action);
+                    actions.push(SdkAction::Turn(action));
                 }
             }
             _ => {}

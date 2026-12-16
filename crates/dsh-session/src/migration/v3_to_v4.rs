@@ -961,6 +961,24 @@ impl Stage for StageV3ToV4 {
         let target_seq = self.next_seq;
         self.next_seq += 1;
         self.time = time;
+        if !is_released_v3_type(&event_type) {
+            if event.get("ignorable") != Some(&Value::Bool(true)) {
+                return Err(MigrationError::unsupported(format!(
+                    "format v3 contains unknown event type {event_type:?} at seq {seq}"
+                )));
+            }
+            // TS `namespaceV3OpaqueEvent`: retain the original envelope and
+            // payload without running any native event projection on it.
+            let mut opaque = event;
+            opaque.insert(
+                "type".to_string(),
+                Value::from(format!("plugin:{event_type}")),
+            );
+            opaque.insert("seq".to_string(), Value::from(target_seq));
+            self.mapping.push(target_seq);
+            out.push(Item::Event(opaque));
+            return Ok(out);
+        }
         let data = event_data(&event, &format!("{event_type} data"))?;
         if event_type == "session/end-seed" && data.get("inherited") == Some(&Value::Bool(true)) {
             if !self.is_seeded {
@@ -986,25 +1004,6 @@ impl Stage for StageV3ToV4 {
             {
                 self.foreign = Some(seq);
             }
-        }
-        if event.get("ignorable") == Some(&Value::Bool(true)) && !is_released_v3_type(&event_type) {
-            // TS `namespaceV3OpaqueEvent`: unknown ignorable events keep their
-            // unvalidated envelope references; only `seq` moves.
-            let mut opaque = event;
-            opaque.insert(
-                "type".to_string(),
-                Value::from(format!("plugin:{event_type}")),
-            );
-            opaque.insert("seq".to_string(), Value::from(target_seq));
-            opaque.insert("ignorable".to_string(), Value::Bool(true));
-            self.mapping.push(target_seq);
-            out.push(Item::Event(opaque));
-            return Ok(out);
-        }
-        if !is_released_v3_type(&event_type) {
-            return Err(MigrationError::unsupported(format!(
-                "format v3 contains unknown event type {event_type:?} at seq {seq}"
-            )));
         }
         let remapped = self.remap_v3(event, target_seq)?;
         self.mapping.push(target_seq);

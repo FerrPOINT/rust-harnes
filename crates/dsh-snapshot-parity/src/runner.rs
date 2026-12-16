@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::client::StdioServer;
-use crate::corpus::{PROMPT_TIME_ZONE, ROOT_SESSION_ID, ScenarioSpec};
+use crate::corpus::{ROOT_SESSION_ID, ScenarioSpec};
 use crate::error::ParityError;
 use crate::replay;
 
@@ -21,6 +21,8 @@ pub struct RunOutcome {
     pub notifications: Vec<Value>,
     /// The `session/prompt` receipt message ids, one per driven turn.
     pub receipts: Vec<String>,
+    /// Native command executions returned by session/query.
+    pub command_executions: Vec<Value>,
     /// The turns without prompt content the driver skipped (they need the
     /// scenario plugin's cancel/inject hooks).
     pub skipped_turns: Vec<u64>,
@@ -125,7 +127,7 @@ pub fn find_session_log(root: &Path) -> Result<PathBuf, ParityError> {
 }
 
 /// Run one scenario: derive the replay script, spawn the server, drive the
-/// recorded prompts with the TS driver's session id and time zone, and
+/// recorded prompts with the TS driver's session id and caller zone, and
 /// collect the persisted log and the notification stream.
 pub async fn run_scenario(
     spec: &ScenarioSpec,
@@ -136,8 +138,8 @@ pub async fn run_scenario(
     let replay_text =
         std::fs::read_to_string(&replay_path).map_err(ParityError::io(&replay_path))?;
     let script = replay::derive_replay_script(&replay_text)?;
-    let model = replay::fixture_model(&replay_text)?;
-    let actions = replay::sdk_actions(&replay_text)?;
+    let profile = replay::fixture_profile(&replay_text)?;
+    let actions = replay::sdk_actions(&replay_text, spec.replay_standalone_commands)?;
 
     let sessions_dir = work.join("sessions");
     let workspace = work.join("workspace");
@@ -151,60 +153,32 @@ pub async fn run_scenario(
     .map_err(ParityError::io(&script_path))?;
 
     let binary = sdk_server_binary().await?;
-    let server = StdioServer::spawn(&binary, &sessions_dir, Some(&script_path)).await?;
+    let server =
+        StdioServer::spawn(&binary, &sessions_dir, &profile.sandbox_mode, &script_path).await?;
 
     let cwd = workspace.to_string_lossy().replace('\\', "/");
-    let initialize = server
-        .request(
-            "initialize",
-            json!({
-                "cwd": cwd,
-                "provider": "deepseek-official",
-                "model": model,
-            }),
-        )
-        .await?;
-    if initialize
-        .get("serverInfo")
-        .and_then(|info| info.get("name"))
-        .and_then(Value::as_str)
-        != Some("deepseek-harness-sdk-runtime")
-    {
-        return Err(ParityError::Wire(format!(
-            "unexpected initialize result: {initialize}"
-        )));
-    }
+    initialize(&server, &cwd, &profile.model).await?;
 
     let mut receipts = Vec::new();
+    let mut command_executions = Vec::new();
     let mut skipped_turns = Vec::new();
     let mut driven_turns = Vec::new();
     for action in &actions {
+        let action = match action {
+            replay::SdkAction::Turn(turn) => turn,
+            replay::SdkAction::StandaloneCommand(line) => {
+                command_executions.push(run_command(&server, line).await?);
+                continue;
+            }
+        };
         let Some(content) = &action.content else {
             // A contentless turn was driven by the scenario plugin's
             // cancel/inject hooks; the SDK wire cannot reproduce it.
             skipped_turns.push(action.turn);
             continue;
         };
-        let receipt = server
-            .request(
-                "session/prompt",
-                json!({
-                    "sessionId": ROOT_SESSION_ID,
-                    "contentBlocks": content,
-                    "timeZone": PROMPT_TIME_ZONE,
-                }),
-            )
-            .await?;
-        let message_id = receipt
-            .get("messageId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                ParityError::Wire(format!("prompt receipt has no messageId: {receipt}"))
-            })?;
-        receipts.push(message_id.to_string());
-        server
-            .request("session/wait", json!({ "sessionId": ROOT_SESSION_ID }))
-            .await?;
+        let time_zone = spec.driver_time_zone.or(action.time_zone.as_deref());
+        receipts.push(prompt(&server, content, time_zone).await?);
         driven_turns.push(action.turn);
     }
 
@@ -212,43 +186,7 @@ pub async fn run_scenario(
     // idle status are the last notifications the run can produce.
     if let Some(&last_turn) = driven_turns.last() {
         let expected_turn = last_turn - u64::try_from(skipped_turns.len()).unwrap_or(0);
-        server
-            .wait_for_notifications("the terminal turn/end notification", |notifications| {
-                notifications.iter().any(|notification| {
-                    notification.get("method").and_then(Value::as_str) == Some("session.event")
-                        && notification
-                            .get("params")
-                            .and_then(|params| params.get("event"))
-                            .and_then(|event| event.get("type"))
-                            .and_then(Value::as_str)
-                            == Some("turn/end")
-                        && notification
-                            .get("params")
-                            .and_then(|params| params.get("event"))
-                            .and_then(|event| event.get("data"))
-                            .and_then(|data| data.get("turn"))
-                            .and_then(Value::as_u64)
-                            == Some(expected_turn)
-                })
-            })
-            .await?;
-        let idle_target = driven_turns.len();
-        server
-            .wait_for_notifications("the trailing idle status", |notifications| {
-                notifications
-                    .iter()
-                    .filter(|notification| {
-                        notification.get("method").and_then(Value::as_str) == Some("session.status")
-                            && notification
-                                .get("params")
-                                .and_then(|params| params.get("status"))
-                                .and_then(Value::as_str)
-                                == Some("idle")
-                    })
-                    .count()
-                    >= idle_target
-            })
-            .await?;
+        settle_turns(&server, expected_turn, driven_turns.len()).await?;
     }
 
     let notifications = server.notifications();
@@ -260,8 +198,105 @@ pub async fn run_scenario(
         log_text,
         notifications,
         receipts,
+        command_executions,
         skipped_turns,
         stderr,
         workspace: cwd,
     })
+}
+
+/// Initialize an SDK process with the replay provider and selected model.
+pub async fn initialize(server: &StdioServer, cwd: &str, model: &str) -> Result<(), ParityError> {
+    let result = server
+        .request(
+            "initialize",
+            json!({"cwd": cwd, "provider": "deepseek-official", "model": model}),
+        )
+        .await?;
+    if result["serverInfo"]["name"] != "deepseek-harness-sdk-runtime" {
+        return Err(ParityError::Wire(format!(
+            "unexpected initialize result: {result}"
+        )));
+    }
+    Ok(())
+}
+
+/// Submit a prompt on the fixture session and wait for the SDK turn to finish.
+pub async fn prompt(
+    server: &StdioServer,
+    content: &[Value],
+    time_zone: Option<&str>,
+) -> Result<String, ParityError> {
+    let mut params = json!({"sessionId": ROOT_SESSION_ID, "contentBlocks": content});
+    if let Some(time_zone) = time_zone {
+        params["timeZone"] = json!(time_zone);
+    }
+    let receipt = server.request("session/prompt", params).await?;
+    let message_id = receipt["messageId"]
+        .as_str()
+        .ok_or_else(|| ParityError::Wire(format!("prompt receipt has no messageId: {receipt}")))?;
+    server
+        .request("session/wait", json!({"sessionId": ROOT_SESSION_ID}))
+        .await?;
+    Ok(message_id.to_owned())
+}
+
+/// Wait for the terminal event and idle statuses of the turns driven in this process.
+pub async fn settle_turns(
+    server: &StdioServer,
+    terminal_turn: u64,
+    idle_target: usize,
+) -> Result<(), ParityError> {
+    server
+        .wait_for_notifications("the terminal turn/end notification", |notifications| {
+            notifications.iter().any(|notification| {
+                notification["method"] == "session.event"
+                    && notification["params"]["event"]["type"] == "turn/end"
+                    && notification["params"]["event"]["data"]["turn"] == terminal_turn
+            })
+        })
+        .await?;
+    server
+        .wait_for_notifications("the trailing idle status", |notifications| {
+            notifications
+                .iter()
+                .filter(|notification| {
+                    notification["method"] == "session.status"
+                        && notification["params"]["status"] == "idle"
+                })
+                .count()
+                >= idle_target
+        })
+        .await
+}
+
+async fn run_command(server: &StdioServer, line: &str) -> Result<Value, ParityError> {
+    let result = server
+        .request(
+            "session/query",
+            json!({
+                "sessionId": ROOT_SESSION_ID,
+                "contentBlocks": [{"type":"text","text":line}],
+            }),
+        )
+        .await?;
+    if result["kind"] != "command" {
+        return Err(ParityError::Wire(format!(
+            "session/query routed fixture command {line:?} as {result}"
+        )));
+    }
+    let execution = &result["execution"];
+    let command_id = execution["commandId"].as_str().ok_or_else(|| {
+        ParityError::Wire(format!("command execution has no commandId: {execution}"))
+    })?;
+    server
+        .wait_for_notifications("the native command completion", |notifications| {
+            notifications.iter().any(|notification| {
+                notification["method"] == "session.query.completed"
+                    && notification["params"]["sessionId"] == ROOT_SESSION_ID
+                    && notification["params"]["commandId"] == command_id
+            })
+        })
+        .await?;
+    Ok(execution.clone())
 }

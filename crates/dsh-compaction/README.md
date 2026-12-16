@@ -103,8 +103,8 @@ merge-расширяемый `MessageSource` kind=`compact-checkpoint`;
 
 ## API-контракт для интеграции в dsh-loop
 
-Петля владеет surface fold (`SurfaceFold` в `dsh-loop`), хранилищем,
-блокировкой compaction и вызовом LLM; crate владеет решениями и текстами.
+Драйвер `dsh-loop` владеет проекцией видимой истории, её записью и вызовом
+модели. Этот crate владеет расчётом бюджета, диапазона и текста замещения.
 Типовой поток давления (`compactPressure` в TS):
 
 1. `resolve_config` один раз при загрузке; на маршруте шага —
@@ -112,7 +112,7 @@ merge-расширяемый `MessageSource` kind=`compact-checkpoint`;
    `resolve_compact_spec(policy, context_window, reserved_completion_tokens)`.
 2. `price_nodes` над узлами surface fold → `total_tokens`;
    `needs_compaction(spec, total)` — ниже порога ничего не делать.
-3. (опционально) `plan_session_prune` → коммит пар `compaction/prune` +
+3. `plan_session_prune` → коммит пар `compaction/prune` +
    замещающего `tool/result` через `LoopSession::append`; переоценить.
 4. `select_compactable_range(nodes, prices, spec.retain_tokens)` →
    `CompactionRange`; `None` — отказ без записи.
@@ -146,13 +146,11 @@ Golden-тесты на уровне данных:
 
 ## Осознанные упрощения и открытые гейты
 
-- Не перенесены: Cordis-сервисы и listeners (`agent/pre-step`,
-  `agent/request-error`, `agent/status`), answered-route проекция,
-  суммаризатор на `ctx.llm.stream` (`summarizeWithLlm` и его маршрутизация по
-  ответившей модели), транзакция `compactSurfaceRegion` с журналированием
-  `compaction/start|summary|end` и ретраями, `compactNow`/`compactRegion`,
-  overflow-recovery, image-offload. Это интеграционный слой `dsh-loop`
-  (отдельная задача координатора); crate экспортирует для него чистый API.
+- `dsh-loop` вызывает стратегию перед шагом и при ошибке переполнения.
+  Ручное сжатие доступно через `Agent::compact` и SDK-команду `/compact`.
+  Перед сменой модели `dsh-loop` измеряет историю по итоговому бюджету
+  нового маршрута. Если провайдер запрашивает вынос изображений, драйвер
+  фиксирует `image/offload` для вхождений в диапазоне суммаризации.
 - `SummarizationInput.messages` — только replay-префикс; финальное
   instruction-сообщение не является durable и поэтому остаётся константой,
   которую интегратор добавляет в запрос dsh-llm.

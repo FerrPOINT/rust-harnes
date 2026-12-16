@@ -136,6 +136,18 @@ impl ToolFailure {
         }
     }
 
+    /// Schema or argument constraints rejected the supplied values.
+    pub fn invalid_arguments(violations: Vec<String>) -> Self {
+        Self::with_info(
+            format!("invalid arguments: {}", violations.join("; ")),
+            ToolErrorInfo {
+                name: "ToolArgsError".to_owned(),
+                code: "INVALID_ARGS".to_owned(),
+                reason: None,
+            },
+        )
+    }
+
     /// `ToolNotFoundError`: the call names no definition its caller may execute.
     ///
     /// `callable` lists the entries the caller can call directly; it is given

@@ -79,10 +79,15 @@ struct Entry<T> {
     value: T,
 }
 
+struct RegisteredTool {
+    definition: Arc<dyn Tool>,
+    inherited: bool,
+}
+
 /// One scope's complete contribution (`ToolLayer` plus hooks and guards).
 #[derive(Default)]
 struct Layer {
-    tools: Vec<Entry<Arc<dyn Tool>>>,
+    tools: Vec<Entry<RegisteredTool>>,
     includes: Vec<Entry<Arc<dyn ToolSource>>>,
     restrictions: Vec<Entry<CompiledRestriction>>,
     guards: Vec<Entry<ToolGuard>>,
@@ -121,7 +126,7 @@ impl Layer {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryKind {
     Tool,
     Inclusion,
@@ -369,15 +374,84 @@ impl ToolRegistry {
         scope: Option<ScopeId>,
         tool: Arc<dyn Tool>,
     ) -> Result<Registration, RegistryError> {
-        validate_definition(tool.as_ref())?;
-        let name = tool.name().to_string();
+        self.publish_tools(scope, &[], vec![tool], true)?
+            .pop()
+            .ok_or_else(|| RegistryError::composition("missing tool registration"))
+    }
+
+    /// Atomically replace one owner's registrations in the same scope.
+    ///
+    /// A failed validation leaves the current definitions and handles intact.
+    /// Callers may reuse the same tool instance for unchanged definitions.
+    pub fn replace_tools(
+        &self,
+        scope: Option<ScopeId>,
+        owned: &mut Vec<Registration>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Result<(), RegistryError> {
+        *owned = self.publish_tools(scope, owned, tools, true)?;
+        Ok(())
+    }
+
+    /// Atomically replace one owner's tools visible only in this exact scope.
+    pub fn replace_local_tools(
+        &self,
+        scope: ScopeId,
+        owned: &mut Vec<Registration>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Result<(), RegistryError> {
+        *owned = self.publish_tools(Some(scope), owned, tools, false)?;
+        Ok(())
+    }
+
+    fn publish_tools(
+        &self,
+        scope: Option<ScopeId>,
+        owned: &[Registration],
+        tools: Vec<Arc<dyn Tool>>,
+        inherited: bool,
+    ) -> Result<Vec<Registration>, RegistryError> {
+        let owner = Arc::downgrade(&self.state);
+        if owned.iter().any(|entry| {
+            entry.kind != EntryKind::Tool || entry.layer != scope || !entry.state.ptr_eq(&owner)
+        }) {
+            return Err(RegistryError::composition(
+                "replaced tools must belong to this registry and scope",
+            ));
+        }
+        let removed: HashSet<_> = owned.iter().map(|entry| entry.id).collect();
+        let mut names = HashSet::new();
+        for tool in &tools {
+            validate_definition(tool.as_ref())?;
+            if !names.insert(tool.name()) {
+                return Err(RegistryError::DuplicateName {
+                    name: tool.name().to_owned(),
+                    scope,
+                });
+            }
+        }
+        let check_existing = |layer: Option<&Layer>| {
+            if let Some(entry) = layer.and_then(|layer| {
+                layer.tools.iter().find(|entry| {
+                    !removed.contains(&entry.id) && names.contains(entry.value.definition.name())
+                })
+            }) {
+                return Err(RegistryError::DuplicateName {
+                    name: entry.value.definition.name().to_owned(),
+                    scope,
+                });
+            }
+            Ok(())
+        };
         let includes: Vec<Arc<dyn ToolSource>> = {
             let state = self.state();
-            let layer = state.layers.get(&scope);
-            if layer.is_some_and(|layer| layer.tools.iter().any(|entry| entry.value.name() == name))
-            {
-                return Err(RegistryError::DuplicateName { name, scope });
+            if !inherited && !scope.is_some_and(|scope| state.parents.contains_key(&scope)) {
+                return Err(RegistryError::composition(
+                    "local tools require a scope created by this registry",
+                ));
             }
+            let layer = state.layers.get(&scope);
+            check_existing(layer)?;
             layer
                 .map(|layer| {
                     layer
@@ -390,23 +464,42 @@ impl ToolRegistry {
         };
         // Conflict check against the inclusions' current unscoped view before
         // publishing, so a conflicting contribution fails at registration.
-        for source in &includes {
-            let mut visited = vec![self.id];
-            if let Some(offered) = source.resolve(&name, None, &mut visited)?
-                && !Arc::ptr_eq(&offered, &tool)
-            {
-                return Err(ambiguous_tool(&name, [offered, tool.clone()]));
+        for tool in &tools {
+            for source in &includes {
+                let mut visited = vec![self.id];
+                if let Some(offered) = source.resolve(tool.name(), None, &mut visited)?
+                    && !Arc::ptr_eq(&offered, tool)
+                {
+                    return Err(ambiguous_tool(tool.name(), [offered, tool.clone()]));
+                }
             }
         }
         let mut state = self.state();
-        // Re-check under the lock: a concurrent registration may have landed.
-        let id = state.entry_id();
+        check_existing(state.layers.get(&scope))?;
+        let mut registrations = Vec::with_capacity(tools.len());
+        let entries = tools
+            .into_iter()
+            .map(|tool| {
+                let id = state.entry_id();
+                registrations.push(self.handle(&state, scope, EntryKind::Tool, id));
+                Entry {
+                    id,
+                    value: RegisteredTool {
+                        definition: tool,
+                        inherited,
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
         let layer = state.layer_mut(scope);
-        if layer.tools.iter().any(|entry| entry.value.name() == name) {
-            return Err(RegistryError::DuplicateName { name, scope });
-        }
-        layer.tools.push(Entry { id, value: tool });
-        Ok(self.handle(&state, scope, EntryKind::Tool, id))
+        let first = layer
+            .tools
+            .iter()
+            .position(|entry| removed.contains(&entry.id))
+            .unwrap_or(layer.tools.len());
+        layer.tools.retain(|entry| !removed.contains(&entry.id));
+        layer.tools.splice(first..first, entries);
+        Ok(registrations)
     }
 
     /// Include another source's entries in `scope`; each query reads the
@@ -430,7 +523,7 @@ impl ToolRegistry {
                     layer
                         .tools
                         .iter()
-                        .map(|entry| entry.value.clone())
+                        .map(|entry| entry.value.definition.clone())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -694,7 +787,7 @@ impl ToolRegistry {
         let state = self.state();
         snapshot_layers(&state, scope)
             .into_iter()
-            .map(|key| snapshot_layer(&state, key))
+            .map(|key| snapshot_layer(&state, key, key == scope))
             .collect()
     }
 
@@ -914,7 +1007,7 @@ fn snapshot_layers(state: &RegistryState, scope: Option<ScopeId>) -> Vec<Option<
     keys
 }
 
-fn snapshot_layer(state: &RegistryState, key: Option<ScopeId>) -> LayerSnapshot {
+fn snapshot_layer(state: &RegistryState, key: Option<ScopeId>, own: bool) -> LayerSnapshot {
     let layer = state.layers.get(&key);
     LayerSnapshot {
         tools: layer
@@ -922,7 +1015,8 @@ fn snapshot_layer(state: &RegistryState, key: Option<ScopeId>) -> LayerSnapshot 
                 layer
                     .tools
                     .iter()
-                    .map(|entry| entry.value.clone())
+                    .filter(|entry| own || entry.value.inherited)
+                    .map(|entry| entry.value.definition.clone())
                     .collect()
             })
             .unwrap_or_default(),

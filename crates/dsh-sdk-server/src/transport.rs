@@ -74,6 +74,17 @@ pub struct JsonRpcPeer {
     inner: Arc<PeerInner>,
 }
 
+struct PendingRequest<'a> {
+    peer: &'a JsonRpcPeer,
+    id: &'a str,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        lock(&self.peer.inner.pending).remove(self.id);
+    }
+}
+
 impl Clone for JsonRpcPeer {
     fn clone(&self) -> Self {
         Self {
@@ -147,16 +158,17 @@ impl JsonRpcPeer {
         let id = format!("req_{}", uuid::Uuid::new_v4().simple());
         let (tx, rx) = oneshot::channel();
         lock(&self.inner.pending).insert(id.clone(), tx);
+        let _pending = PendingRequest {
+            peer: self,
+            id: &id,
+        };
         let frame = JsonRpcRequest {
             jsonrpc: JsonRpcVersion::Expected,
             id: JsonRpcId::String(id.clone()),
             method: method.to_string(),
             params: Some(params),
         };
-        if let Err(error) = self.send_serialized(&frame) {
-            lock(&self.inner.pending).remove(&id);
-            return Err(error);
-        }
+        self.send_serialized(&frame)?;
         rx.await.unwrap_or(Err(PeerError::Closed))
     }
 

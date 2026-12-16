@@ -16,12 +16,18 @@ pub enum LoopError {
     /// Provider call failed with a structured LLM failure.
     #[error("llm: {0}")]
     Llm(#[from] LlmError),
+    /// Compaction configuration, range, or summary validation failed.
+    #[error("{0}")]
+    Compaction(#[from] dsh_compaction::CompactionError),
     /// A durable fold projection refused the event.
     #[error("projection: {0}")]
     Projection(String),
     /// Tool registry, prompt admission, or agent composition failed.
     #[error("composition: {0}")]
     Composition(String),
+    /// The agent could not acquire its idle maintenance phase.
+    #[error("agent \"{0}\" already has active work")]
+    MaintenanceBusy(dsh_protocol::ids::SessionId),
     /// Assistant stream accumulation or block assembly failed.
     #[error("assembly: {0}")]
     Assembly(String),

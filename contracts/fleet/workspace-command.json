@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/fleet/workspace-command.json",
+  "title": "Fleet workspace command",
+  "description": "Request for POST /internal/v1/fleet/workspace-command. The authenticated generation selects the installed command policy.",
+  "type": "object",
+  "properties": {
+    "program": {"enum": ["workspace-directory", "/usr/bin/true", "git", "/usr/local/bin/cicd-cli"]},
+    "args": {
+      "type": "array",
+      "maxItems": 49,
+      "items": {"type": "string", "minLength": 1, "maxLength": 4096}
+    },
+    "cwd": {"type": "string", "maxLength": 1024, "description": "Path relative to /workspace. An empty string addresses the root."}
+  },
+  "required": ["program", "args", "cwd"],
+  "additionalProperties": false,
+  "$defs": {
+    "success": {
+      "type": "object",
+      "properties": {"stdout": {"type": "string"}},
+      "required": ["stdout"],
+      "additionalProperties": false
+    }
+  }
+}

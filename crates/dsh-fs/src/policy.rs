@@ -1,30 +1,30 @@
 //! The workspace boundary: one root every tool path resolves against.
 //!
-//! Paths are lexically normalized absolute paths, as `path.resolve` produces
-//! them in TS; symlinks are not resolved for display (TS `processPath` does
-//! not canonicalize either). Resolution joins a relative path against the
-//! root and normalizes; a normalized result outside the root fails loudly
-//! with [`FsError::OutsideRoot`] — there is no fallback base.
+//! Display paths keep their lexical spelling. File access uses a directory
+//! capability and workspace-relative paths for every operation.
 
 use std::path::{Component, Path, PathBuf};
 
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
+
 use crate::error::FsError;
 
-/// A resolved target: the absolute filesystem path and the model-facing
+/// A resolved target: a workspace-relative path and the model-facing
 /// display path (forward-slash separators, matching the TS POSIX corpus).
 #[derive(Debug, Clone)]
 pub struct ResolvedTarget {
-    /// Absolute path used for I/O.
-    pub absolute: PathBuf,
+    pub(crate) relative: PathBuf,
     /// Display path reported in results and errors.
     pub display: String,
 }
 
 /// The workspace root all five tools share.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WorkspacePolicy {
     root: PathBuf,
     root_display: String,
+    pub(crate) dir: Dir,
 }
 
 /// Lexically normalize an absolute path: drop `.`, resolve `..` against
@@ -45,6 +45,11 @@ fn normalize(path: &Path) -> PathBuf {
 
 /// Forward-slash display form of an absolute path.
 pub(crate) fn display_of(path: &Path) -> String {
+    let path = path
+        .strip_prefix(".")
+        .ok()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(path);
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -58,17 +63,26 @@ impl WorkspacePolicy {
             path: root.to_string_lossy().into_owned(),
             detail: error.to_string(),
         })?;
-        if !canonical.is_dir() {
-            return Err(FsError::Io {
-                verb: "resolve",
-                path: root.to_string_lossy().into_owned(),
-                detail: "workspace root is not a directory".to_string(),
-            });
+        let dir = Dir::open_ambient_dir(&canonical, ambient_authority())
+            .map_err(|error| FsError::from_io(&error, "resolve", &display_of(root)))?;
+        Ok(Self::at_root(canonical, dir))
+    }
+
+    /// Adopt the working directory in a dedicated process, which never changes cwd.
+    pub(crate) fn from_current_dir() -> Result<Self, FsError> {
+        let dir = Dir::open_ambient_dir(".", ambient_authority())
+            .map_err(|error| FsError::from_io(&error, "resolve", "."))?;
+        let root =
+            std::env::current_dir().map_err(|error| FsError::from_io(&error, "resolve", "."))?;
+        Ok(Self::at_root(root, dir))
+    }
+
+    fn at_root(root: PathBuf, dir: Dir) -> Self {
+        Self {
+            root_display: display_of(&root),
+            root,
+            dir,
         }
-        Ok(Self {
-            root_display: display_of(&canonical),
-            root: canonical,
-        })
     }
 
     /// The canonical root used as the display base (`{{cwd}}` in the golden
@@ -77,38 +91,88 @@ impl WorkspacePolicy {
         &self.root_display
     }
 
-    /// The canonical root as a filesystem path (the walk base of the search
-    /// tools).
-    pub fn root(&self) -> &Path {
+    /// The physical root bound to this workspace capability.
+    pub fn canonical_root(&self) -> &Path {
         &self.root
+    }
+
+    /// The already-open capability for this policy's workspace.
+    pub fn directory(&self) -> &Dir {
+        &self.dir
+    }
+
+    /// Select a descendant directory through the already-open workspace.
+    pub fn open_subdirectory(&self, path: &str) -> Result<Self, FsError> {
+        let target = self.resolve(path)?;
+        let dir = self
+            .dir
+            .open_dir(&target.relative)
+            .map_err(|error| FsError::from_io(&error, "resolve", &target.display))?;
+        Ok(Self {
+            root: normalize(&self.root.join(&target.relative)),
+            root_display: target.display,
+            dir,
+        })
     }
 
     /// Resolve a model-supplied path against the root and enforce the
     /// boundary. An absolute input wins over the root (as `path.resolve`
     /// does); the normalized result must stay inside the root.
-    pub fn resolve(&self, path: &str) -> Result<ResolvedTarget, FsError> {
-        let candidate = Path::new(path);
+    pub fn resolve(&self, path: &(impl AsRef<Path> + ?Sized)) -> Result<ResolvedTarget, FsError> {
+        let candidate = path.as_ref();
         let joined = if candidate.is_absolute() {
             candidate.to_path_buf()
         } else {
             self.root.join(candidate)
         };
         let normalized = normalize(&joined);
-        if !normalized.starts_with(&self.root) {
-            return Err(FsError::OutsideRoot {
+        let relative = normalized
+            .strip_prefix(&self.root)
+            .map_err(|_| FsError::OutsideRoot {
                 path: display_of(&normalized),
                 root: self.root_display.clone(),
-            });
-        }
-        let display = match normalized.strip_prefix(&self.root) {
-            Ok(relative) if relative.as_os_str().is_empty() => self.root_display.clone(),
-            Ok(relative) => format!("{}/{}", self.root_display, display_of(relative)),
-            Err(_) => display_of(&normalized),
+            })?;
+        let relative = if relative.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            relative.to_owned()
         };
         Ok(ResolvedTarget {
-            absolute: normalized,
-            display,
+            relative,
+            display: display_of(&normalized),
         })
+    }
+
+    /// Open a regular file through the workspace capability.
+    pub fn open_regular(&self, target: &ResolvedTarget) -> Result<std::fs::File, FsError> {
+        let error = |source| FsError::from_io(&source, "read", &target.display);
+        let not_regular = || FsError::NotRegularFile {
+            verb: "read",
+            path: target.display.clone(),
+        };
+        if !self
+            .dir
+            .metadata(&target.relative)
+            .map_err(error)?
+            .is_file()
+        {
+            return Err(not_regular());
+        }
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt as _;
+            options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+        }
+        let file = self
+            .dir
+            .open_with(&target.relative, &options)
+            .map_err(error)?;
+        if !file.metadata().map_err(error)?.is_file() {
+            return Err(not_regular());
+        }
+        Ok(file.into_std())
     }
 
     /// Map a path to the workdir-relative display form the search tools

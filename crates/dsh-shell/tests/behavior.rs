@@ -3,6 +3,9 @@
 //! executor-level spill, and the argument contract. These tests run shell
 //! commands and require a Linux environment with `bash` (the cargo container).
 
+#![cfg(not(windows))]
+
+use dsh_protocol::events::SandboxMode;
 use dsh_protocol::ids::ToolCallId;
 use dsh_shell::{ShellTools, ShellToolsConfig};
 use dsh_tools::{ToolExecutionInput, ToolExecutionResult, ToolPipeline, ToolRegistry};
@@ -20,7 +23,15 @@ impl Rig {
         let workspace = tempfile::tempdir().expect("workspace tempdir");
         let registry = ToolRegistry::new();
         let tools = ShellTools::with_config(workspace.path(), config).expect("shell tools");
-        let registrations = tools.register(&registry, None).expect("registrations");
+        let registrations = tools
+            .register(
+                &registry,
+                None,
+                workspace.path(),
+                SandboxMode::DangerFullAccess,
+                None,
+            )
+            .expect("registrations");
         Self {
             workspace,
             registry,
@@ -63,6 +74,91 @@ fn call(command: &str) -> Value {
 }
 
 #[tokio::test]
+async fn narrowed_permissions_discard_the_previous_shell() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let tools = ShellTools::new(workspace.path()).expect("tools");
+    let registry = ToolRegistry::new();
+    let run = |id, command| ToolExecutionInput::new(ToolCallId::new(id), "bash", call(command));
+
+    let previous = tools
+        .register(
+            &registry,
+            None,
+            workspace.path(),
+            SandboxMode::DangerFullAccess,
+            None,
+        )
+        .expect("full access");
+    #[cfg(unix)]
+    let initial_command = "printf original > granted.txt; \
+        ( for ((i=0; i<100; i++)); do \
+            if [[ -f release ]]; then printf late > late.txt; break; fi; sleep 0.02; \
+        done ) </dev/null >/dev/null 2>&1 &";
+    #[cfg(not(unix))]
+    let initial_command = "printf original > granted.txt";
+    let result = ToolPipeline::new(&registry)
+        .run(run("before", initial_command))
+        .await;
+    assert_eq!(result.value().expect("full-access result")["exitCode"], 0);
+    drop(previous);
+
+    let _current = tools
+        .register(
+            &registry,
+            None,
+            workspace.path(),
+            SandboxMode::ReadOnly,
+            None,
+        )
+        .expect("read-only access");
+    let result = ToolPipeline::new(&registry)
+        .run(run("after", "printf changed > granted.txt"))
+        .await;
+    if let Some(value) = result.value() {
+        assert_eq!(value["exitCode"], 1);
+    } else {
+        assert_eq!(
+            result.error_info().expect("sandbox error").code,
+            "SANDBOX_UNAVAILABLE"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("granted.txt")).expect("original fixture"),
+        "original"
+    );
+    #[cfg(unix)]
+    {
+        std::fs::write(workspace.path().join("release"), b"").expect("release fixture");
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!workspace.path().join("late.txt").exists());
+    }
+}
+
+#[tokio::test]
+async fn large_stderr_is_drained_while_stdout_waits_for_completion() {
+    let spill = tempfile::tempdir().expect("spill fixture");
+    let rig = Rig::new(ShellToolsConfig {
+        max_output_bytes: 32,
+        spill_root: Some(spill.path().to_path_buf()),
+        ..ShellToolsConfig::default()
+    });
+    let result = rig
+        .run(
+            "streams",
+            call("head -c 262144 /dev/zero | tr '\\000' x >&2; printf complete"),
+        )
+        .await;
+    let value = result.value().expect("stream result");
+    assert_eq!(value["exitCode"], 0);
+    assert_eq!(value["stdout"]["text"], "complete");
+    assert_eq!(value["stderr"]["text"], "x".repeat(32));
+    let path = value["stderr"]["spillPath"]
+        .as_str()
+        .expect("full stderr spill");
+    assert_eq!(std::fs::metadata(path).expect("spill file").len(), 262144);
+}
+
+#[tokio::test]
 async fn echo_round_trip() {
     let rig = Rig::new(ShellToolsConfig::default());
     let result = rig.run("c1", call("echo hi")).await;
@@ -73,6 +169,55 @@ async fn echo_round_trip() {
     assert_eq!(value["cwd"], Value::from(rig.root_display()));
     let expected_meta = serde_json::json!({"cwd": rig.root_display()});
     assert_eq!(result.meta(), Some(&expected_meta));
+}
+
+#[test]
+fn persistent_shell_uses_scrubbed_parent_environment() {
+    const CHILD: &str = "SHELL_ENV_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let fixture = tempfile::tempdir().expect("environment fixture");
+        let startup = fixture.path().join("startup.sh");
+        std::fs::write(&startup, "export SHELL_ENV_TEST_STARTED=yes\n").expect("startup fixture");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "persistent_shell_uses_scrubbed_parent_environment",
+            ])
+            .env(CHILD, "yes")
+            .env("DEEPSEEK_API_KEY", "synthetic-key")
+            .env("shell_env_test_password", "synthetic-password")
+            .env("SHELL_ENV_TEST_SECRET", "synthetic-secret")
+            .env("SHELL_ENV_TEST_TOKEN", "synthetic-token")
+            .env("dsh_shell_env_test_identity", "previous-session")
+            .env("SHELL_ENV_TEST_PLAIN", "visible")
+            .env("BASH_ENV", startup)
+            .output()
+            .expect("isolated test process");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let rig = Rig::new(ShellToolsConfig::default());
+            let output = rig
+                .run_text("env", call(concat!(
+                    "test -n \"$PATH\" && test \"$SHELL_ENV_TEST_PLAIN\" = visible && ",
+                    "test -z \"${DEEPSEEK_API_KEY+x}${shell_env_test_password+x}",
+                    "${SHELL_ENV_TEST_SECRET+x}${SHELL_ENV_TEST_TOKEN+x}",
+                    "${dsh_shell_env_test_identity+x}${BASH_ENV+x}${SHELL_ENV_TEST_STARTED+x}\" && ",
+                    "printf 'environment verified'"
+                )))
+                .await;
+            assert_eq!(output, "environment verified");
+        });
 }
 
 #[tokio::test]
@@ -300,7 +445,7 @@ async fn whitespace_only_justification_rides_through() {
 }
 
 #[tokio::test]
-async fn background_calls_name_the_unported_jobs_registry() {
+async fn background_calls_require_a_bound_agent() {
     let rig = Rig::new(ShellToolsConfig::default());
     let result = rig
         .run(

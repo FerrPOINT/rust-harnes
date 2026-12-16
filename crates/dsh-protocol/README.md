@@ -15,7 +15,7 @@ Rust-модели wire-контрактов DeepSeek Harness — единств�
   (`contracts/session-events/index.json`, физический конверт
   `{type, seq, time, data, ignorable?, surfaceOp?, sourceEventSeqs?}`).
 - `session` — header-строка лога (`SessionHeader`), открытая запись
-  `plugin:*` (`PluginRecord`), диспетчер строки лога (`SessionRecord`,
+  `ignorable: true` (`ExtensionRecord`), диспетчер строки лога (`SessionRecord`,
   `parse_session_record`) с typed-ошибкой `UnsupportedVersion` для v0–v3.
 - `message` — `Message`, `ContentBlock`, `MessageSource`, `TokenUsage`,
   вложения (`contracts/common/message.json`).
@@ -34,9 +34,10 @@ Rust-модели wire-контрактов DeepSeek Harness — единств�
   `FinishReason`, `TurnEndReason` merge-extensible: неизвестные kind/type
   десериализуются в вариант `Unknown(serde_json::Value)` без потери данных.
   Известный тег с нарушенной схемой — ошибка, а не fallback.
-- **Неизвестный тип события — ошибка десериализации** (`unknown variant`),
-  согласно `index.json`; `plugin:*` — отдельный открытый вариант
-  `PluginRecord`, разводимый на уровне строки лога.
+- **Записи расширений.** Диспетчер принимает неизвестный тип при явной пометке
+  `ignorable: true` и сохраняет запись в `ExtensionRecord`. Неизвестный
+  обязательный тип останавливает чтение журнала. Поля известных типов
+  проверяются по своим схемам.
 - **`seq`/`time` обязательны** (физический формат v4). Golden-фикстуры их не
   содержат; нормализация (`contracts/NORMALIZATION.md`) выполняется ридером
   или тестом до десериализации, не типом.
@@ -61,8 +62,9 @@ cargo test -p dsh-protocol
 
 - `tests/fixtures_v4.rs` — все `fixtures/**/*.v4.jsonl`: каждая строка
   парсится, self-round-trip и JSON-эквивалентность нормализованному входу;
-  покрытие всех 65 типов + header + plugin (4 типа, не наблюдаемые в
-  корпусе, покрыты синтетическими строками по схемам).
+  покрытие 67 типов, заголовка и plugin-записей. Для типов, отсутствующих
+  в корпусе, включая два события взаимодействий Fleet, используются
+  синтетические строки по схемам.
 - `tests/versions.rs` — все старые поколения (`session.jsonl`, `*.v1–v3`)
   дают `UnsupportedVersion { found, expected: 4 }`.
 - `tests/jsonrpc.rs` — конверты и вариантные result-типы JSON-RPC.
