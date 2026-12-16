@@ -42,6 +42,10 @@ impl AttachmentManifest {
                     self.observe_blocks(&data.message.content)
                 }
                 SessionEventKind::ToolResult(data) => self.observe_blocks(&data.message.content),
+                SessionEventKind::ToolPtcDispatch(data) => self.observe_blocks(&data.content),
+                SessionEventKind::TeamMessageQueued(data) => {
+                    self.observe_blocks(&data.message.content)
+                }
                 SessionEventKind::SystemMessage(data) => self.observe_blocks(&data.message.content),
                 SessionEventKind::DeveloperMessage(data) => {
                     self.observe_blocks(&data.message.content)

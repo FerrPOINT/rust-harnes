@@ -398,7 +398,7 @@ token_file = "/run/secrets/dsh-fleet-bearer"
 Процесс читает bearer-токен из `token_file`. Используйте собственный токен
 и `session.sessions_dir` для каждого профиля. При перезапуске сохраните
 `deployment_id` и каталог журнала, чтобы найти запуск по исходной ревизии
-и ключу. Маршруты и состояние переноса описаны в
+и ключу. Маршруты и восстановление описаны в
 [dsh-sdk-server](../dsh-sdk-server/README.md#fleet-httpsse).
 
 Для рабочего назначения добавьте в `[fleet]` `workflow_env_keys` с точным

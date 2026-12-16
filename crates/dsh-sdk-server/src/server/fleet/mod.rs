@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dsh_loop::{LoopSession, system_clock};
-use dsh_protocol::events::TurnEndCancelCause;
+use dsh_protocol::events::{InboxTarget, TurnEndCancelCause};
 use dsh_protocol::fleet::{FleetRunIdentity, FleetTaskScope};
 use dsh_protocol::ids::{FLEET_RUN_PREFIX, MessageId, SessionId};
 use dsh_protocol::message::{ContentBlock, MessageSource, UserMessage, UserRole};
@@ -367,13 +367,19 @@ impl FleetServer {
             .await?;
         entry
             .agent
-            .followup(text_prompt(
-                &submission.input,
-                MessageSource::FleetUser(Box::new(submission.identity.clone())),
-            ))
+            .send(
+                text_prompt(
+                    &submission.input,
+                    MessageSource::FleetUser(Box::new(submission.identity.clone())),
+                ),
+                InboxTarget::NextTurn,
+                false,
+            )
             .await
             .map_err(SdkError::from)?;
+        // Make the acceptance durable before the agent can call the provider.
         entry.session.flush().await.map_err(SdkError::from)?;
+        entry.agent.wake_pending();
         Ok(Receipt::new(run_id, "started", false, &submission.identity))
     }
 
@@ -413,7 +419,6 @@ impl FleetServer {
                 "Original DSH configuration is required",
             ));
         }
-        let was_live = lock(&self.sdk.inner.sessions).contains_key(id);
         let entry = self
             .open_agent(id, &saved.session_id, saved.task_scope)
             .await?;
@@ -424,11 +429,13 @@ impl FleetServer {
                 .await
                 .map_err(SdkError::from)?;
             entry.agent.when_idle().await;
-        } else if !was_live && self.get(id, None).await?.status == Status::Queued {
-            entry.agent.wake_pending();
         }
         entry.session.flush().await.map_err(SdkError::from)?;
-        self.get(id, None).await
+        let run = self.get(id, None).await?;
+        if !stop && run.status == Status::Queued {
+            entry.agent.wake_pending();
+        }
+        Ok(run)
     }
 
     async fn steer(&self, id: &str, input: &str) -> Result<(), FleetError> {

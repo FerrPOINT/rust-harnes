@@ -661,6 +661,8 @@ struct ArtifactRef {
 
 struct HandleState {
     closed: bool,
+    /// The published log and catalog path have been synced on this handle.
+    directory_synced: bool,
     /// Next expected seq for appends; the observed prefix length for reads.
     cursor: u64,
     /// A torn tail to truncate before the first append (write handles).
@@ -686,6 +688,7 @@ impl JsonlHandle {
             artifact,
             state: Mutex::new(HandleState {
                 closed: false,
+                directory_synced: false,
                 cursor,
                 torn_tail,
                 lease,
@@ -713,6 +716,30 @@ impl JsonlHandle {
                 session_id: self.header.id.as_str().to_string(),
                 operation,
             });
+        }
+        Ok(())
+    }
+
+    async fn sync(&self, state: &mut HandleState) -> Result<(), SessionError> {
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.artifact.path)
+            .await?;
+        file.sync_all().await?;
+
+        if !state.directory_synced {
+            // Catalog layout is root/project/session/log. Sync from the
+            // session directory up to the parent that names the catalog.
+            #[cfg(unix)]
+            for directory in self.artifact.path.ancestors().skip(1).take(4) {
+                let directory = if directory.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    directory
+                };
+                tokio::fs::File::open(directory).await?.sync_all().await?;
+            }
+            state.directory_synced = true;
         }
         Ok(())
     }
@@ -815,15 +842,10 @@ impl SessionHandle for JsonlHandle {
     }
 
     async fn flush(&self) -> Result<(), SessionError> {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
         self.refuse_closed(&state, "flush")?;
         self.refuse_read_only("flush")?;
-        let file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .open(&self.artifact.path)
-            .await
-            .map_err(SessionError::Io)?;
-        file.sync_all().await.map_err(SessionError::Io)
+        self.sync(&mut state).await
     }
 
     async fn close(&self) -> Result<(), SessionError> {
@@ -832,14 +854,7 @@ impl SessionHandle for JsonlHandle {
             return Ok(());
         }
         let result = if self.access == SessionAccess::Write {
-            async {
-                let file = tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&self.artifact.path)
-                    .await?;
-                file.sync_all().await.map_err(SessionError::Io)
-            }
-            .await
+            self.sync(&mut state).await
         } else {
             Ok(())
         };

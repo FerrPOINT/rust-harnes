@@ -46,6 +46,9 @@ async fn imports_typed_file_and_image_references_from_compressed_logs() {
     let file = attachments
         .save_file(&b"file bytes"[..], "source.bin")
         .expect("file fixture");
+    let team_file = attachments
+        .save_file(&b"team file bytes"[..], "handover.bin")
+        .expect("team file fixture");
     let images = attachments.admit(vec![
         serde_json::from_value::<InlineImageBlock>(json!({
             "type":"image",
@@ -55,13 +58,23 @@ async fn imports_typed_file_and_image_references_from_compressed_logs() {
     ]).await.expect("admit image");
     let event = json!({
         "type":"user/message", "seq":0, "time":11,
-        "data":{"id":"fixture","role":"user","source":{"kind":"user"},"content":[
-            {"type":"file","attachment":file},
-            {"type":"image","attachment":images[0]}
-        ]}
+        "data":{"id":"fixture","role":"user","source":{"kind":"user"},
+                "content":[{"type":"file","attachment":file}]}
+    });
+    let dispatch = json!({
+        "type":"tool/ptc-dispatch", "seq":1, "time":12,
+        "data":{"rootCallId":"root-call","parentCallId":"root-call","subCallId":"child-call",
+                "name":"fixture_tool","arguments":{},"isError":false,
+                "content":[{"type":"image","attachment":images[0]}]}
+    });
+    let team_message = json!({
+        "type":"team/message/queued", "seq":2, "time":13,
+        "data":{"version":2,"teamId":"team","message":{"id":"handover","senderId":"sender",
+                "senderName":"Sender","targetId":"root",
+                "content":[{"type":"file","attachment":team_file}]}}
     });
     let mut compressed = frame(&lines(&[log_header("root")]));
-    compressed.extend(frame(&lines(&[event])));
+    compressed.extend(frame(&lines(&[event, dispatch, team_message])));
     let source_log = artifact(&source, "root", "session.v4.jsonl.zstd", &compressed);
     assert!(
         profile_sessions_dir(temp.path())
@@ -80,7 +93,7 @@ async fn imports_typed_file_and_image_references_from_compressed_logs() {
     assert!(!destination.exists());
     let receipt =
         import_jsonl_catalog(&source, &destination, Some(attachments.root())).expect("import");
-    assert_eq!(receipt.attachments, 2);
+    assert_eq!(receipt.attachments, 3);
     let selected = profile_sessions_dir(temp.path()).expect("select imported home");
     assert_eq!(selected, destination.canonicalize().unwrap());
     assert_eq!(fs::read(source_log).unwrap(), compressed);
@@ -88,6 +101,8 @@ async fn imports_typed_file_and_image_references_from_compressed_logs() {
     let path = restored.file_path(&file).expect("stored alias path");
     assert_eq!(fs::read(&path).expect("stored file"), b"file bytes");
     restored.verify_image(&images[0]).expect("image");
+    let team_path = restored.file_path(&team_file).expect("team alias path");
+    assert_eq!(fs::read(team_path).expect("team file"), b"team file bytes");
     fs::remove_file(path).expect("remove only the test destination alias");
     let error = import_jsonl_catalog(&source, &destination, Some(attachments.root()))
         .expect_err("incomplete existing catalog");

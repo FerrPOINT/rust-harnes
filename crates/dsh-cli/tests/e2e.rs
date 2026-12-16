@@ -1001,11 +1001,22 @@ async fn fleet_http_replays_durable_acceptance_and_streams_native_cursors_after_
     let saved: Value = saved.json().await.unwrap();
     assert_eq!(saved["status"], "queued");
     assert_eq!(mock.recorded().len(), 2);
-    let recovered = queued_worker
-        .request(reqwest::Method::GET, &events_path)
-        .send()
-        .await
-        .unwrap();
+    let (recovered, snapshot, duplicate) = tokio::join!(
+        queued_worker
+            .request(reqwest::Method::GET, &events_path)
+            .send(),
+        queued_worker.snapshot_until(&path, |run| run["status"] == "completed"),
+        queued_worker
+            .submit("/v1/runs", "key", REVISION_A, body)
+            .send(),
+    );
+    let duplicate = duplicate.unwrap();
+    assert_eq!(duplicate.status(), 202);
+    let duplicate: Value = duplicate.json().await.unwrap();
+    assert_eq!(duplicate["run_id"], id);
+    assert_eq!(duplicate["replayed"], true);
+    assert_eq!(snapshot["output"], "recovered queued input");
+    let recovered = recovered.unwrap();
     let status = recovered.status();
     let body = recovered.text().await.unwrap();
     assert_eq!(status, 200, "{body}");
