@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fleet signed model callback request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "native_run_id", "invocation"],
+  "properties": {
+    "request_id": { "type": "string", "format": "uuid" },
+    "native_run_id": { "type": "string", "pattern": "^fleet-run-[0-9a-f]{64}$" },
+    "invocation": {
+      "type": "object",
+      "required": ["model", "messages", "stream"],
+      "properties": {
+        "model": { "type": "string" },
+        "messages": { "type": "array", "items": { "type": "object" } },
+        "stream": { "const": false }
+      }
+    }
+  }
+}

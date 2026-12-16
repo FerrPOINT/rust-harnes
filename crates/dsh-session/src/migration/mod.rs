@@ -24,11 +24,11 @@ mod v1_to_v2;
 mod v2_to_v3;
 mod v3_to_v4;
 
-use dsh_protocol::events::SessionEventKind;
 use dsh_protocol::session::{SESSION_FORMAT_VERSION, SessionHeader, SessionRecord};
 use serde_json::{Map, Value};
 
 use crate::error::{MigrationError, SessionError};
+use crate::store::decode_stored_record;
 
 pub(crate) use json_util::{
     check_keys, count, event_data, event_seq, event_time, event_type, required_count,
@@ -1221,6 +1221,73 @@ pub(crate) fn snapshot_header(line: &str) -> Result<(SessionHeader, u64), Sessio
     Ok((header, version))
 }
 
+/// Historical discovery for a child's direct parent, before applying the
+/// parent-dependent catalog migration. Use the same physical codecs as the
+/// regular loader and ignore descriptors inherited through the fork cut.
+pub(crate) fn import_child_fact(
+    bytes: &[u8],
+    header: &SessionHeader,
+    version: u64,
+) -> Result<Value, SessionError> {
+    let header_end = bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .ok_or_else(|| corruption("empty or header-less session log"))?;
+    let (rows, _) = physical_rows(&bytes[header_end + 1..])?;
+    let (items, cut) = match version {
+        0 | 1 => {
+            let physical: Map<String, Value> = serde_json::from_slice(&bytes[..header_end])
+                .map_err(|_| corruption("header line is not a JSON object"))?;
+            let (_, cut) = decode_header_v01(&physical, version)?;
+            (decode_v01_rows(rows)?, cut)
+        }
+        _ => decode_v234_rows(rows, version, header.is_seeded)?,
+    };
+    let mut count = 0;
+    let mut descriptor = Value::Null;
+    for item in items {
+        if let Item::Event(event) = item
+            && event_type(&event, "historical child event")? == "subagent/descriptor"
+            && event_seq(&event)? >= cut
+        {
+            count += 1;
+            if count == 1 {
+                descriptor = event.get("data").cloned().unwrap_or(Value::Null);
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "childId": header.id,
+        "childCreatedAt": header.created_at,
+        "descriptorCount": count,
+        "descriptor": descriptor,
+    }))
+}
+
+/// Decode complete JSONL body rows and return the end of the committed prefix.
+fn physical_rows(body: &[u8]) -> Result<(Vec<Map<String, Value>>, usize), SessionError> {
+    let mut rows = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < body.len() {
+        let rest = &body[cursor..];
+        let Some(newline) = rest.iter().position(|byte| *byte == b'\n') else {
+            break;
+        };
+        let value: Value = serde_json::from_slice(&rest[..newline]).map_err(|_| {
+            corruption(format!(
+                "unparsable committed event at line {}",
+                rows.len() + 1
+            ))
+        })?;
+        let Value::Object(row) = value else {
+            return Err(corruption("event row is not a JSON object"));
+        };
+        rows.push(row);
+        cursor += newline + 1;
+    }
+    Ok((rows, cursor))
+}
+
 /// Reads one session log of any released format version and returns its
 /// current (v4) typed form.
 ///
@@ -1269,29 +1336,8 @@ pub fn load_jsonl_log(bytes: &[u8], children: &[Value]) -> Result<StoredLog, Ses
 
     // Split the body into complete lines; a fragment without a trailing
     // newline is a torn tail and never joins the committed prefix.
-    let body = &bytes[header_end + 1..];
-    let mut rows: Vec<Map<String, Value>> = Vec::new();
-    let mut committed = (header_end + 1) as u64;
-    let mut cursor = 0usize;
-    while cursor < body.len() {
-        let rest = &body[cursor..];
-        let Some(newline) = rest.iter().position(|byte| *byte == b'\n') else {
-            break;
-        };
-        let line = &rest[..newline];
-        let value: Value = serde_json::from_slice(line).map_err(|_| {
-            corruption(format!(
-                "unparsable committed event at line {}",
-                rows.len() + 1
-            ))
-        })?;
-        let row = value
-            .as_object()
-            .ok_or_else(|| corruption("event row is not a JSON object"))?;
-        rows.push(row.clone());
-        cursor += newline + 1;
-        committed = (header_end + 1 + cursor) as u64;
-    }
+    let (rows, committed_body) = physical_rows(&bytes[header_end + 1..])?;
+    let committed = (header_end + 1 + committed_body) as u64;
 
     match version {
         0 | 1 => {
@@ -1368,40 +1414,7 @@ fn finalize_v4(
         if seq != index as u64 {
             return Err(corruption(format!("format v4 event {index} is not dense")));
         }
-        let event_type = event
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let ignorable = event.get("ignorable") == Some(&Value::Bool(true));
-        match SessionRecord::from_value(Value::Object(event)) {
-            Ok(SessionRecord::Header(_)) => {
-                return Err(corruption("header row after the first line"));
-            }
-            Ok(record) => records.push(record),
-            Err(error) => {
-                if event_type.starts_with("plugin:")
-                    || SessionEventKind::ALL_TYPES.contains(&event_type.as_str())
-                {
-                    return Err(corruption(format!(
-                        "stored session \"{id}\" failed validation: {error}"
-                    )));
-                }
-                // Deviation from TS: unknown ignorable events would survive as
-                // opaque values there; the typed model has no opaque event
-                // variant, so both cases refuse as unsupported here.
-                return Err(SessionError::FormatUnsupported(format!(
-                    "session \"{id}\" contains event type \"{event_type}\" (seq {seq}) unknown \
-                     to this harness{}; refusing to interpret the log — it was likely written \
-                     by a newer harness",
-                    if ignorable {
-                        " (marked ignorable, which this port cannot retain)"
-                    } else {
-                        " and not marked ignorable"
-                    }
-                )));
-            }
-        }
+        records.push(decode_stored_record(id.as_str(), Value::Object(event))?);
     }
     Ok(StoredLog {
         header,
@@ -1434,34 +1447,28 @@ pub(crate) fn header_line_value(
     })
 }
 
-/// Serializes one record to its physical JSONL line (TS `eventLine`): events
-/// get their `sourceEventSeqs` range-encoded; plugin records pass through.
+/// Serializes one record to its physical JSONL line (TS `eventLine`).
+/// Source references use the same physical range encoding for all events.
 pub(crate) fn record_line(record: &SessionRecord) -> Result<String, SessionError> {
     let mut value = serde_json::to_value(record).map_err(|error| {
         SessionError::InvalidInput(format!("record is not serializable: {error}"))
     })?;
-    if let SessionRecord::Event(event) = record
-        && let Some(sources) = &event.source_event_seqs
+    let sources = match record {
+        SessionRecord::Event(event) => event.source_event_seqs.as_deref(),
+        SessionRecord::Extension(extension) => extension.source_event_seqs.as_deref(),
+        SessionRecord::Header(_) => None,
+    };
+    if let Some(sources) = sources
+        && let Some(object) = value.as_object_mut()
     {
         let flat: Vec<u64> = sources.iter().map(|seq| seq.0).collect();
-        if let Some(object) = value.as_object_mut() {
-            object.insert(
-                "sourceEventSeqs".to_string(),
-                Value::Array(encode_seq_ranges(&flat)),
-            );
-        }
+        object.insert(
+            "sourceEventSeqs".to_string(),
+            Value::Array(encode_seq_ranges(&flat)),
+        );
     }
     serde_json::to_string(&value)
         .map_err(|error| SessionError::InvalidInput(format!("record is not serializable: {error}")))
-}
-
-/// Reads the seq of one record for append contiguity checks.
-pub(crate) fn record_seq(record: &SessionRecord) -> Option<u64> {
-    match record {
-        SessionRecord::Header(_) => None,
-        SessionRecord::Event(event) => Some(event.seq.0),
-        SessionRecord::Plugin(record) => Some(record.seq.0),
-    }
 }
 
 /// TS `sessionFormatLogFilename`: v0 keeps `session.jsonl`, later generations

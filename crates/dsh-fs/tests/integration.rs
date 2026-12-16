@@ -108,6 +108,63 @@ async fn read_rejects_a_path_escaping_the_workspace() {
     assert_eq!(error.code, "FS_OUTSIDE_ROOT");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_five_filesystem_tools_keep_operations_inside_the_workspace() {
+    let rig = Rig::new(FsToolsConfig::default());
+    let neighboring_workspace = tempfile::tempdir().expect("neighboring workspace");
+    seed(neighboring_workspace.path(), "notes.txt", "neighbor\n");
+    seed(rig.workspace.path(), "inside/notes.txt", "inside\n");
+    std::os::unix::fs::symlink(
+        neighboring_workspace.path(),
+        rig.workspace.path().join("neighbor"),
+    )
+    .expect("neighbor path");
+    std::os::unix::fs::symlink("inside", rig.workspace.path().join("alias"))
+        .expect("internal alias");
+
+    for (name, args) in [
+        ("read", json!({"file_path": "neighbor/notes.txt"})),
+        (
+            "write",
+            json!({"file_path": "neighbor/notes.txt", "content": "changed"}),
+        ),
+        (
+            "write",
+            json!({"file_path": "neighbor/sub/new.txt", "content": "created"}),
+        ),
+        (
+            "edit",
+            json!({"file_path": "neighbor/notes.txt", "old_string": "neighbor", "new_string": "changed"}),
+        ),
+        ("glob", json!({"path": "neighbor", "pattern": "*.txt"})),
+        ("grep", json!({"path": "neighbor", "pattern": "neighbor"})),
+    ] {
+        let result = rig.run(name, args).await;
+        assert!(
+            result.is_error(),
+            "{name} must not operate in a neighboring workspace"
+        );
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(neighboring_workspace.path().join("notes.txt"))
+            .expect("neighbor file"),
+        "neighbor\n"
+    );
+    assert!(!neighboring_workspace.path().join("sub").exists());
+    let result = rig
+        .run("read", json!({"file_path": "alias/notes.txt"}))
+        .await;
+    assert!(!result.is_error());
+    assert!(result_text(&result).contains("1: inside"));
+    let result = rig
+        .run("grep", json!({"path": ".", "pattern": "neighbor"}))
+        .await;
+    assert!(!result.is_error());
+    assert!(!result_text(&result).contains("notes.txt"));
+}
+
 #[tokio::test]
 async fn read_rejects_invalid_arguments_with_the_tool_args_identity() {
     let rig = Rig::new(FsToolsConfig::default());

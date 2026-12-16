@@ -1,5 +1,5 @@
 //! The `approval/request` bridge: a global `tools/pre-execute` hook that
-//! resolves `ask` decisions through the connected SDK client.
+//! resolves `ask` decisions through the SDK client or the native Fleet run.
 //!
 //! TS routes the same decision through the `approval/request` Cordis event:
 //! the SDK server answers it with a transport request when the client
@@ -9,34 +9,30 @@
 //! `APPROVAL_UNAVAILABLE` identity, exactly as a TS composition without an
 //! approval answerer does.
 //!
-//! Correlation: the pipeline hands the hook a `ToolExecution` whose agent
-//! scope is loop-internal, so the bridge maps `tool/call` events (committed
-//! before the pipeline prepares the call — no race) to their session.
+//! The execution's registry scope identifies the owning session. Tool-call
+//! IDs are supplied by the model and can repeat across sessions.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use dsh_loop::LoopSession;
 use dsh_protocol::events::{
-    ApprovalAskedData, ApprovalDecidedData, ApprovalOutcome, SessionEventKind,
+    ApprovalAskedData, ApprovalDecidedData, ApprovalOutcome, ApprovalPolicy, SessionEventKind,
     ToolError as ToolErrorInfo,
 };
-use dsh_protocol::ids::{ApprovalRequestId, SessionId};
+use dsh_protocol::fleet::FleetInteraction;
+use dsh_protocol::ids::{ApprovalRequestId, FLEET_RUN_PREFIX, ToolCallId};
 use dsh_protocol::jsonrpc::{ApprovalRequestParams, method};
+use dsh_sandbox::escalation::{EscalationApprover, EscalationAsk, EscalationOutcome};
 use dsh_tools::{
     APPROVAL_CANCELLED, APPROVAL_ERROR_NAME, APPROVAL_REJECTED, APPROVAL_UNAVAILABLE,
-    PreExecuteNext, PreToolDecision, Registration, ToolExecution, ToolRegistry,
+    PreExecuteNext, PreToolDecision, Registration, ScopeId, ToolExecution, ToolRegistry,
 };
 use serde_json::Value;
 
+use crate::fleet_interactions::{Answer, FleetInteractions};
+use crate::server::lock;
 use crate::transport::JsonRpcPeer;
-
-fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 fn approval_info(code: &str) -> Option<ToolErrorInfo> {
     Some(ToolErrorInfo {
@@ -53,20 +49,31 @@ fn deny(reason: String, code: &str) -> PreToolDecision {
     }
 }
 
-/// Session lookup by id (the server's session map).
-pub type SessionLookup = Arc<dyn Fn(&str) -> Option<LoopSession> + Send + Sync>;
+fn unavailable(tool_name: &str) -> PreToolDecision {
+    deny(
+        format!("tool {tool_name:?} requires approval, but no approval channel is available"),
+        APPROVAL_UNAVAILABLE,
+    )
+}
 
-/// Shared state of the approval bridge. Cheap to clone.
-#[derive(Clone)]
+/// Session lookup by the scope attached to the execution.
+pub type SessionLookup = Arc<dyn Fn(ScopeId) -> Option<LoopSession> + Send + Sync>;
+
+/// Shared state of the approval bridge.
 pub struct ApprovalBridge {
     /// `approvalRequests` from `initialize`.
     pub enabled: Arc<AtomicBool>,
     /// The currently attached transport (server-owned slot).
     pub peer_slot: Arc<Mutex<Option<JsonRpcPeer>>>,
-    /// `tool/call` correlation: call id → owning session id.
-    pub calls: Arc<Mutex<HashMap<String, SessionId>>>,
-    /// Session lookup by id.
+    pub(crate) fleet: Arc<FleetInteractions>,
+    /// Session lookup by the owning agent's scope.
     pub session_of: SessionLookup,
+}
+
+enum ApprovalReply {
+    NotRouted,
+    Decided(ApprovalOutcome),
+    Invalid,
 }
 
 impl ApprovalBridge {
@@ -76,128 +83,29 @@ impl ApprovalBridge {
         exec: &'a ToolExecution,
         next: PreExecuteNext<'a>,
     ) -> PreToolDecision {
-        let tool_name = exec.name().to_string();
         let decision = next.run(exec).await;
         let PreToolDecision::Ask { reason } = decision else {
             return decision;
         };
-        if !self.enabled.load(Ordering::Acquire) {
-            return PreToolDecision::Ask { reason };
-        }
-        let session_id = lock(&self.calls).get(exec.call_id().as_str()).cloned();
-        let Some(session_id) = session_id else {
-            return PreToolDecision::Ask { reason };
-        };
-        let Some(session) = (self.session_of)(session_id.as_str()) else {
-            return PreToolDecision::Ask { reason };
-        };
-        let approval_id = ApprovalRequestId::new(uuid::Uuid::new_v4().to_string());
-        if let Err(error) = session
-            .append(
-                SessionEventKind::ApprovalAsked(ApprovalAskedData {
-                    id: approval_id.clone(),
-                    tool_name: tool_name.clone(),
-                    call_id: Some(exec.call_id().clone()),
-                    reason: reason.clone(),
-                }),
-                None,
-                None,
-            )
-            .await
-        {
-            tracing::warn!("approval/asked could not be recorded: {error}");
-            return deny(
-                format!(
-                    "tool {tool_name:?} requires approval, but no approval channel is available"
-                ),
-                APPROVAL_UNAVAILABLE,
-            );
-        }
-        let peer = lock(&self.peer_slot).clone();
-        let Some(peer) = peer else {
-            self.record(&session, &approval_id, ApprovalOutcome::Unavailable)
-                .await;
-            return deny(
-                format!(
-                    "tool {tool_name:?} requires approval, but no approval channel is available"
-                ),
-                APPROVAL_UNAVAILABLE,
-            );
-        };
-        let params = ApprovalRequestParams {
-            session_id,
-            tool_name: tool_name.clone(),
-            call_id: Some(exec.call_id().clone()),
-            reason,
-        };
-        let params = match serde_json::to_value(params) {
-            Ok(params) => params,
-            Err(error) => {
-                tracing::warn!("approval/request params could not be serialized: {error}");
-                self.record(&session, &approval_id, ApprovalOutcome::Unavailable)
-                    .await;
-                return deny(
-                    format!(
-                        "tool {tool_name:?} requires approval, but no approval channel is available"
-                    ),
-                    APPROVAL_UNAVAILABLE,
-                );
+        let tool_name = exec.name();
+        match self.request(exec, reason.clone()).await {
+            ApprovalReply::NotRouted => PreToolDecision::Ask { reason },
+            ApprovalReply::Decided(ApprovalOutcome::AllowedOnce) => PreToolDecision::Allow,
+            ApprovalReply::Decided(ApprovalOutcome::Rejected) => deny(
+                format!("the user rejected tool {tool_name:?}"),
+                APPROVAL_REJECTED,
+            ),
+            ApprovalReply::Decided(ApprovalOutcome::Cancelled)
+                if exec.cancel_token().is_cancelled() =>
+            {
+                PreToolDecision::Cancel
             }
-        };
-        match peer.request(method::APPROVAL_REQUEST, params).await {
-            Ok(value) => {
-                self.answer(&session, &approval_id, &tool_name, &value)
-                    .await
-            }
-            Err(error) => {
-                tracing::warn!("approval/request transport failure: {error}");
-                self.record(&session, &approval_id, ApprovalOutcome::Unavailable)
-                    .await;
-                deny(
-                    format!(
-                        "tool {tool_name:?} requires approval, but no approval channel is available"
-                    ),
-                    APPROVAL_UNAVAILABLE,
-                )
-            }
-        }
-    }
-
-    /// Map one validated client answer to the pipeline decision.
-    async fn answer(
-        &self,
-        session: &LoopSession,
-        approval_id: &ApprovalRequestId,
-        tool_name: &str,
-        value: &Value,
-    ) -> PreToolDecision {
-        let outcome = value.get("outcome").and_then(Value::as_str);
-        match outcome {
-            Some("allowed-once") => {
-                self.record(session, approval_id, ApprovalOutcome::AllowedOnce)
-                    .await;
-                PreToolDecision::Allow
-            }
-            Some("rejected") => {
-                self.record(session, approval_id, ApprovalOutcome::Rejected)
-                    .await;
-                deny(
-                    format!("the user rejected tool {tool_name:?}"),
-                    APPROVAL_REJECTED,
-                )
-            }
-            Some("cancelled") => {
-                self.record(session, approval_id, ApprovalOutcome::Cancelled)
-                    .await;
-                deny(
-                    format!("approval for tool {tool_name:?} was cancelled"),
-                    APPROVAL_CANCELLED,
-                )
-            }
-            // TS throws a TypeError out of the callback, failing the turn; a
-            // pre-execute hook has no error channel, so the port denies the
-            // call with the TS text instead (recorded deviation).
-            _ => PreToolDecision::Deny {
+            ApprovalReply::Decided(ApprovalOutcome::Cancelled) => deny(
+                format!("approval for tool {tool_name:?} was cancelled"),
+                APPROVAL_CANCELLED,
+            ),
+            ApprovalReply::Decided(ApprovalOutcome::Unavailable) => unavailable(tool_name),
+            ApprovalReply::Invalid => PreToolDecision::Deny {
                 reason: "approval/request response requires an allowed-once, rejected, or \
                          cancelled outcome"
                     .to_string(),
@@ -206,14 +114,155 @@ impl ApprovalBridge {
         }
     }
 
-    /// Append `approval/decided`; a recording failure is warned, never fatal
-    /// to the pipeline decision it accompanies.
+    /// Ask through the current transport and commit the outcome before any
+    /// caller may use it. The recorded policy also governs resumed sessions.
+    async fn request(&self, exec: &ToolExecution, reason: Option<String>) -> ApprovalReply {
+        if !self.enabled.load(Ordering::Acquire) {
+            return ApprovalReply::NotRouted;
+        }
+        let Some(session) = exec.agent().and_then(|scope| (self.session_of)(scope)) else {
+            return ApprovalReply::NotRouted;
+        };
+        if session.approval_policy().await != ApprovalPolicy::Ask {
+            return ApprovalReply::NotRouted;
+        }
+        if exec.cancel_token().is_cancelled() {
+            return ApprovalReply::Decided(ApprovalOutcome::Cancelled);
+        }
+        let approval_id = ApprovalRequestId::new(uuid::Uuid::new_v4().to_string());
+        let params = ApprovalRequestParams {
+            session_id: session.id().await,
+            tool_name: exec.name().to_string(),
+            call_id: Some(exec.call_id().clone()),
+            reason,
+        };
+        if let Err(error) = session
+            .append(
+                SessionEventKind::ApprovalAsked(ApprovalAskedData {
+                    id: approval_id.clone(),
+                    tool_name: params.tool_name.clone(),
+                    call_id: params.call_id.clone(),
+                    reason: params.reason.clone(),
+                }),
+                None,
+                None,
+            )
+            .await
+        {
+            tracing::warn!("approval/asked could not be recorded: {error}");
+            return ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+        }
+        if let Err(error) = session.flush().await {
+            tracing::warn!("approval/asked could not be persisted: {error}");
+            return ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+        }
+
+        let mut reply = if params.session_id.as_str().starts_with(FLEET_RUN_PREFIX) {
+            self.fleet_answer(&session, approval_id.as_str(), exec, &params)
+                .await
+        } else {
+            self.transport_answer(exec, params).await
+        };
+        if matches!(reply, ApprovalReply::Decided(ApprovalOutcome::AllowedOnce)) {
+            if exec.cancel_token().is_cancelled() {
+                reply = ApprovalReply::Decided(ApprovalOutcome::Cancelled);
+            } else if !self.enabled.load(Ordering::Acquire)
+                || session.approval_policy().await != ApprovalPolicy::Ask
+            {
+                reply = ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+            }
+        }
+        let outcome = match reply {
+            ApprovalReply::Decided(outcome) => outcome,
+            ApprovalReply::Invalid | ApprovalReply::NotRouted => ApprovalOutcome::Unavailable,
+        };
+        if self.record(&session, &approval_id, outcome).await {
+            reply
+        } else {
+            ApprovalReply::Decided(ApprovalOutcome::Unavailable)
+        }
+    }
+
+    async fn fleet_answer(
+        &self,
+        session: &LoopSession,
+        id: &str,
+        exec: &ToolExecution,
+        params: &ApprovalRequestParams,
+    ) -> ApprovalReply {
+        let prompt = params
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map_or_else(|| format!("Confirm {}", params.tool_name), str::to_owned);
+        if prompt.len() > 16_384 {
+            return ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+        }
+        let request = FleetInteraction::Approval {
+            request_id: id.to_owned(),
+            prompt,
+        };
+        let answer = self.fleet.ask(session, request, exec.cancel_token()).await;
+        let outcome = match answer {
+            Ok(Answer::Approval(outcome)) => outcome,
+            _ if exec.cancel_token().is_cancelled() => ApprovalOutcome::Cancelled,
+            _ => ApprovalOutcome::Unavailable,
+        };
+        ApprovalReply::Decided(outcome)
+    }
+
+    async fn transport_answer(
+        &self,
+        exec: &ToolExecution,
+        params: ApprovalRequestParams,
+    ) -> ApprovalReply {
+        let peer = lock(&self.peer_slot).clone();
+        let Some(peer) = peer else {
+            return ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+        };
+        let params = match serde_json::to_value(params) {
+            Ok(params) => params,
+            Err(error) => {
+                tracing::warn!("approval/request params could not be serialized: {error}");
+                return ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+            }
+        };
+        let response = tokio::select! {
+            biased;
+            () = exec.cancel_token().cancelled() => {
+                return ApprovalReply::Decided(ApprovalOutcome::Cancelled);
+            }
+            response = peer.request(method::APPROVAL_REQUEST, params) => response,
+        };
+        let response = match response {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!("approval/request transport failure: {error}");
+                return ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+            }
+        };
+        if !lock(&self.peer_slot)
+            .as_ref()
+            .is_some_and(|attached| attached.same(&peer))
+        {
+            return ApprovalReply::Decided(ApprovalOutcome::Unavailable);
+        }
+        match response.get("outcome").and_then(Value::as_str) {
+            Some("allowed-once") => ApprovalReply::Decided(ApprovalOutcome::AllowedOnce),
+            Some("rejected") => ApprovalReply::Decided(ApprovalOutcome::Rejected),
+            Some("cancelled") => ApprovalReply::Decided(ApprovalOutcome::Cancelled),
+            _ => ApprovalReply::Invalid,
+        }
+    }
+
+    /// Commit the decision before it can authorize execution.
     async fn record(
         &self,
         session: &LoopSession,
         approval_id: &ApprovalRequestId,
         outcome: ApprovalOutcome,
-    ) {
+    ) -> bool {
         if let Err(error) = session
             .append(
                 SessionEventKind::ApprovalDecided(ApprovalDecidedData {
@@ -226,13 +275,34 @@ impl ApprovalBridge {
             .await
         {
             tracing::warn!("approval/decided could not be recorded: {error}");
+            return false;
+        }
+        if let Err(error) = session.flush().await {
+            tracing::warn!("approval/decided could not be persisted: {error}");
+            return false;
+        }
+        true
+    }
+}
+
+#[async_trait::async_trait]
+impl EscalationApprover<ToolExecution, ToolCallId> for ApprovalBridge {
+    async fn request(
+        &self,
+        ask: EscalationAsk<'_, ToolExecution, ToolCallId>,
+    ) -> EscalationOutcome {
+        match self.request(ask.agent, Some(ask.reason)).await {
+            ApprovalReply::Decided(ApprovalOutcome::AllowedOnce) => EscalationOutcome::AllowedOnce,
+            ApprovalReply::Decided(ApprovalOutcome::Rejected) => EscalationOutcome::Rejected,
+            ApprovalReply::Decided(ApprovalOutcome::Cancelled) => EscalationOutcome::Cancelled,
+            _ => EscalationOutcome::Unavailable,
         }
     }
 }
 
 /// Install the bridge as a global `tools/pre-execute` hook; the returned
 /// registration must be kept alive for the hook to stay attached.
-pub fn install(registry: &ToolRegistry, bridge: ApprovalBridge) -> Registration {
+pub fn install(registry: &ToolRegistry, bridge: Arc<ApprovalBridge>) -> Registration {
     registry.on_pre_execute(
         None,
         Arc::new(move |exec, next| {

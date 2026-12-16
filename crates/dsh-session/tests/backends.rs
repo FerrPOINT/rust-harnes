@@ -7,12 +7,66 @@ mod common;
 
 use common::temp_root;
 use dsh_protocol::events::SessionEvent;
-use dsh_protocol::ids::{SessionSeq, TimestampMs};
-use dsh_protocol::session::{PluginRecord, SessionHeader, SessionRecord};
+use dsh_protocol::ids::SessionSeq;
+use dsh_protocol::session::{SessionHeader, SessionRecord};
 use dsh_session::{
     CreateOptions, FormatStatus, JsonlStore, SessionAccess, SessionError, SessionStore, SqliteStore,
 };
 use serde_json::{Value, json};
+
+#[tokio::test]
+async fn jsonl_writer_claim_excludes_another_process() {
+    let temp = temp_root("jsonl-cross-process");
+    let store = JsonlStore::new(&temp);
+    let owner = store
+        .create(&header("cross-process", None), CreateOptions::default())
+        .await
+        .expect("initial owner");
+
+    for expected in ["busy", "available"] {
+        let output =
+            tokio::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args(["--ignored", "--exact", "jsonl_writer_claim_in_child"])
+                .env("DSH_TEST_WRITER_ROOT", &temp)
+                .env("DSH_TEST_WRITER_EXPECTED", expected)
+                .output()
+                .await
+                .expect("child test runs");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if expected == "busy" {
+            owner.close().await.expect("release the lock");
+        }
+    }
+    std::fs::remove_dir_all(&temp).expect("remove test session store");
+}
+
+#[tokio::test]
+#[ignore = "invoked with an isolated session store by the cross-process lease test"]
+async fn jsonl_writer_claim_in_child() {
+    let root = std::env::var_os("DSH_TEST_WRITER_ROOT").expect("parent-provided store");
+    let expected = std::env::var("DSH_TEST_WRITER_EXPECTED").expect("parent-provided expectation");
+    let store = JsonlStore::new(std::path::PathBuf::from(root));
+    let attempt = store
+        .open(
+            &dsh_protocol::ids::SessionId::new("cross-process"),
+            SessionAccess::Write,
+        )
+        .await;
+    if expected == "busy" {
+        assert!(matches!(attempt, Err(SessionError::AlreadyOwned { .. })));
+    } else {
+        attempt
+            .expect("lease succeeds after parent closes")
+            .close()
+            .await
+            .expect("release the lease");
+    }
+}
 
 /// A v4 header for synthetic sessions.
 fn header(id: &str, cwd: Option<&str>) -> SessionHeader {
@@ -52,13 +106,11 @@ fn turn_end(seq: u64) -> SessionRecord {
 }
 
 fn plugin_record(seq: u64) -> SessionRecord {
-    SessionRecord::Plugin(PluginRecord {
-        record_type: "plugin:test/marker".to_string(),
-        seq: SessionSeq::new(seq),
-        time: TimestampMs::new(0),
-        data: json!({"note": "kept verbatim"}),
-        ignorable: Some(true),
-    })
+    SessionRecord::from_value(json!({
+        "type":"plugin:test/marker", "seq":seq, "time":0, "ignorable":true,
+        "data":{"note":"kept verbatim"},
+    }))
+    .expect("plugin record")
 }
 
 /// Matches one store error variant with a message check.
@@ -147,6 +199,44 @@ fn session_file(
 // ---------------------------------------------------------------------------
 // JSONL backend.
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn jsonl_append_returns_with_a_complete_ordered_prefix_on_disk() {
+    let temp = tempfile::tempdir().expect("scratch");
+    let store = JsonlStore::new(temp.path());
+    let header = header("ordered", None);
+    let file = session_file(temp.path(), &header, 4);
+    let handle = store
+        .create(&header, CreateOptions::default())
+        .await
+        .expect("writer");
+    let long = "journal payload ".repeat(4096);
+    let mut expected = Vec::new();
+    for seq in 0..24 {
+        let contents = if seq % 2 == 0 {
+            long.as_str()
+        } else {
+            "small record"
+        };
+        let SessionRecord::Extension(mut plugin) = plugin_record(seq) else {
+            unreachable!()
+        };
+        plugin.data = json!({"note":contents});
+        let record = SessionRecord::Extension(plugin);
+        handle
+            .append(std::slice::from_ref(&record))
+            .await
+            .expect("append");
+        expected.push(record);
+        let bytes = std::fs::read(&file).expect("visible journal");
+        let log = dsh_session::load_jsonl_log(&bytes, &[]).expect("complete ordered journal");
+        assert_eq!(
+            log.records, expected,
+            "append {seq} must be present on return"
+        );
+    }
+    handle.close().await.expect("close writer");
+}
 
 #[tokio::test]
 async fn jsonl_full_flow_and_access_rules() {
@@ -411,6 +501,104 @@ async fn jsonl_write_open_publishes_migrated_legacy_generation() {
     assert_eq!(snapshot.format_status, Some(FormatStatus::Current));
 
     std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn jsonl_retains_ignorable_events_after_append_and_generation_promotion() {
+    let scratch = tempfile::tempdir().expect("session scratch");
+    let store = JsonlStore::new(scratch.path());
+    for version in [3, 4] {
+        let mut original_header = header(&format!("extension-v{version}"), None);
+        original_header.version = version;
+        let original_file = session_file(scratch.path(), &original_header, version);
+        std::fs::create_dir_all(original_file.parent().expect("session dir")).expect("session dir");
+        let opaque = json!({
+            "type": "future/diagnostic", "seq": 3, "time": 42,
+            "data": ["diagnostic", null], "ignorable": true,
+            "surfaceOp": {"future": "keep original"}, "sourceEventSeqs": [[0, 2]]
+        });
+        let rows = [
+            serde_json::to_value(&original_header).expect("header"),
+            json!({"type":"turn/start","seq":0,"time":10,"data":{"turn":1}}),
+            json!({"type":"turn/end","seq":1,"time":11,"data":{"turn":1,"reason":{"kind":"completed"}}}),
+            json!({"type":"turn/start","seq":2,"time":12,"data":{"turn":2}}),
+            opaque.clone(),
+        ];
+        let bytes = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        std::fs::write(&original_file, &bytes).expect("original DSH journal");
+
+        let writer = store
+            .open(&original_header.id, SessionAccess::Write)
+            .await
+            .expect("open");
+        let original = writer
+            .read(0, None)
+            .await
+            .expect("complete logical history");
+        assert_eq!(original.len(), 4);
+        let mut expected = opaque;
+        if version == 3 {
+            expected["type"] = json!("plugin:future/diagnostic");
+        }
+        expected["sourceEventSeqs"] = json!([0, 1, 2]);
+        assert_eq!(serde_json::to_value(&original[3]).expect("event"), expected);
+        let completion = event_record(
+            4,
+            43,
+            "turn/end",
+            json!({
+                "turn": 2, "reason": {"kind": "completed"}
+            }),
+        );
+        writer
+            .append(std::slice::from_ref(&completion))
+            .await
+            .expect("append");
+        writer.close().await.expect("commit");
+
+        let reader = store
+            .open(&original_header.id, SessionAccess::Read)
+            .await
+            .expect("reopen");
+        let reopened = reader.read(0, None).await.expect("read appended log");
+        assert_eq!(reopened, [original, vec![completion]].concat());
+        reader.close().await.expect("close");
+        let original_bytes = std::fs::read_to_string(original_file).expect("source retained");
+        if version == 3 {
+            assert_eq!(original_bytes, bytes);
+        } else {
+            assert!(original_bytes.starts_with(&bytes));
+        }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_preserves_an_ignorable_extension_record() {
+    let store = SqliteStore::connect("sqlite::memory:")
+        .await
+        .expect("store");
+    let header = header("sqlite-extension", None);
+    let extension = SessionRecord::from_value(json!({
+        "type":"foreign/opaque","seq":1,"time":2,"data":null,"ignorable":true,
+        "surfaceOp":null,"sourceEventSeqs":[0],
+    }))
+    .expect("extension");
+    let original = [turn_start(0), extension, turn_end(2)];
+    let writer = store
+        .create(&header, CreateOptions::default())
+        .await
+        .expect("writer");
+    writer.append(&original).await.expect("append");
+    writer.close().await.expect("commit");
+    let reader = store
+        .open(&header.id, SessionAccess::Read)
+        .await
+        .expect("reader");
+    assert_eq!(reader.read(0, None).await.expect("records"), original);
+    reader.close().await.expect("close");
 }
 
 // ---------------------------------------------------------------------------

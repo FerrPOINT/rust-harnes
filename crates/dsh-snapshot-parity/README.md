@@ -11,13 +11,17 @@ Dev-only тестовый раннер snapshot-parity: прогоняет за�
 Для каждого сценария раннер:
 
 1. Извлекает replay-скрипт из зафиксированной сессии (`data.stream` записей
-   `assistant/message`/`assistant/attempt` копируются verbatim — порт
-   `deriveReplayScript` из `@deepseek-ai/dsh-llm-replay`).
+   `assistant/message`/`assistant/attempt` используются напрямую). Для
+   `compaction/summary` с `llmStreamCall` раннер восстанавливает поток
+   из `rawOutput` и `usage` в записанном порядке вызовов модели.
 2. Поднимает `dsh-sdk-server --sessions <tmp> --replay <script>` как
    subprocess и управляет им по stdio JSON-RPC тем же способом, что и
    TS-драйвер (`sdk.snapshot.ts`): `initialize` → `session/prompt` с
-   `sessionId = "fixture-root-session"` и `timeZone = "UTC"` →
-   `session/wait` на каждый ход → `shutdown`.
+   `sessionId = "fixture-root-session"` → `session/wait` на каждый ход →
+   `shutdown`. Часовой пояс берётся из записи пользовательского запроса,
+   режим sandbox — из первой записи `sandbox/mode`. Отдельные команды
+   идут через `session/query`. Раннер ждёт `session.query.completed`
+   для того же идентификатора команды.
 3. Сверяет три поверхности:
    - **результат run** — receipt `messageId` каждого prompt и финальный
      assistant-текст последнего хода;
@@ -77,10 +81,10 @@ TS харнесса требует точного равенства норма�
 - **P2** — `session/title-llm-request` и `session/title` с
   `source.kind = "provider"` исключаются (LLM-провайдер заголовков не
   портирован; fallback-title портирован и сверяется);
-- **P3** — serial-created пинит состав `workspace-write`/`ask`, а порт всегда
-  открывает сессию с `danger-full-access`/`never`: три setup-записи
-  исключаются из сверки, фактические значения порта проверяются отдельным
-  утверждением в тесте;
+- **P3** — serial-created открывается с записанным режимом
+  `workspace-write`. Клиент прогона запускается с политикой `never`,
+  которую тест явно проверяет. Записи `permission/preset` и
+  `sandbox/mode` сравниваются с эталоном;
 - **P4** — serial-created двигается плагином `serial-created-fixture`
   (inject в `next-step` inbox + `agent.cancel`), недоступным через SDK wire:
   из оракула исключаются прерванный сегмент turn 1, inbox-записи `next-step`
@@ -120,6 +124,20 @@ MSYS_NO_PATHCONV=1 docker run --rm \
    && cargo test -p dsh-snapshot-parity --locked"
 ```
 
+Эталон `fixtures/sdk/manual-compact` входит в репозиторий и запускается
+без отдельного checkout DSH. Тест сравнивает команду, сводку и границы
+замены истории, а также сверяет уведомления SDK с журналом. В проверках
+штатных SDK с тестовым Messages API TypeScript возобновил сессию после
+сжатия, выполненного TypeScript и Python в отдельных прогонах. Провайдер
+получил checkpoint, исходный текст сохранился в журнале.
+
+Эталон `fixtures/sdk/session-resume` запускает два отдельных процесса.
+Проверка сравнивает с эталоном пользовательские сообщения, ответы, политику
+доступа и смену маршрута с `deepseek-v4-flash` на `deepseek-v4-pro`.
+Она сверяет события каждого процесса с журналом и проверяет, что запись
+второго хода сохраняет первый ход побайтно. Replay использует размеры
+контекста обоих маршрутов из записанных `request/context`.
+
 ## Корпус `snapshots/sdk` и статусы
 
 | Сценарий | Статус | Недостающее (фаза 3+) |
@@ -130,24 +148,24 @@ MSYS_NO_PATHCONV=1 docker run --rm \
 | max-tokens-continue | text-only; вне замороженного корпуса фазы 2 — уже покрыт `dsh-sdk-server/tests/wire_scenario.rs` | — |
 | account-provider-signout | blocked-on-phase-3 | account plugin (signout) |
 | approval | blocked-on-phase-3 | fixture-write tool, approval flow |
-| background-wait-steer | blocked-on-phase-3 | bash, job_output (jobs) |
+| background-wait-steer | Сквозной тест Fleet сверяет результат `job_output` с эталоном и проверяет продолжение команды | Полное сравнение журнала, уведомлений и результата SDK |
 | bash-tool | blocked-on-phase-3 | bash |
-| command-attachments | blocked-on-phase-3 | slash commands, attachment store |
-| command-identity | blocked-on-phase-3 | slash commands |
+| command-attachments | Сквозной тест SDK проверяет допуск изображения в план, отказы для управляющих команд и сохранение результата при невалидном base64 | Полное сравнение служебного журнала и состава промпта |
+| command-identity | Сквозной тест CLI/SDK повторяет переименование, перекрытие имени, алиас и смену прав из эталона через доверенный TOML | Полное сравнение служебного журнала и состава промпта. Rust пишет `source.definitionId` для переименованной команды |
 | cua-run-code | blocked-on-phase-3 | cua, cua_run_code (PTC) |
 | desktop-context, desktop-ptc-context, desktop-ptc-context-scoped | blocked-on-phase-3 | desktop plugins |
 | dynamic-tool-updates | blocked-on-phase-3 | read, dynamic tools (snapshot_ping) |
-| goal-rounds | blocked-on-phase-3 | get_goal, update_goal, commands |
-| inline-image-prompt | blocked-on-phase-3 | attachment store, image/offload |
-| manual-compact | blocked-on-phase-3 | compaction, commands |
-| mcp-manager | blocked-on-phase-3 | MCP tools |
-| minimal-image-compaction | blocked-on-phase-3 | read_image, compaction |
-| permission-switch | blocked-on-phase-3 | commands (permission presets) |
+| goal-rounds | Сквозной тест CLI/SDK сверяет с эталоном команду, два раунда, переходы цели и итоговую инструкцию модели | Полное сравнение служебного журнала и состава промпта |
+| inline-image-prompt | Сквозной тест SDK сверяет вложения и `image/offload` с эталоном и проверяет сохранение выбора изображений после перезапуска | Полное сравнение служебного журнала и состава промпта |
+| manual-compact | Команда и checkpoint воспроизводятся по фикстуре репозитория | Полное сравнение состава промпта |
+| mcp-manager | Сквозная проверка CLI и SDK вызывает два настроенных MCP-сервера и восстанавливает результаты `ping` после перезапуска | Регистрация через OAuth-коннектор Linear и полное сравнение служебного журнала и системного промпта |
+| minimal-image-compaction | Сквозной тест локального SDK проверяет `read_image`, сжатие запроса, `image/offload` результата и восстановление после перезапуска | Полное сравнение служебного журнала, уведомлений и системного промпта |
+| permission-switch | Воспроизводятся смена локального режима, повторный выбор и отказ для неизвестного режима | Дополнительные пресеты |
 | persistent-tools | blocked-on-phase-3 | bash, str_replace_editor |
-| plan-review | blocked-on-phase-3 | exit_plan_mode, plan mode, commands |
+| plan-review | SDK воспроизводит команды, запрос правок, согласование и закрытие ревью с восстановлением режима после перезапуска | Полное сравнение состава промпта и служебных записей |
 | ptc-cancel, ptc-cancel-scoped | blocked-on-phase-3 | run_code, job_list (PTC), cancel |
 | ptc-turn, ptc-turn-scoped | blocked-on-phase-3 | run_code, bash (PTC) |
-| session-resume | blocked-on-phase-3 | session/resume (отказ D7 порта) |
+| session-resume | Эталон из репозитория проверяет смену модели и прав, сохранение истории и уведомления после перезапуска | Полное сравнение состава промпта и служебных записей |
 | session-title-stability | blocked-on-phase-3 | session-title-first-prompt-llm |
 | subagent-activation-limit, subagent-continuable, subagent-continuable-inheritance, subagent-dsh-sdk-diagnostic, subagent-dsh-sdk-dynamic-route, subagent-dsh-sdk-empty-route, subagent-fork-in-process, subagent-list-agents, subagent-mixed, subagent-send-message, subagent-spawn-in-process | blocked-on-phase-3 | subagent, subagent_fork, send_message, list_agents, subagent_dsh_sdk |
 | system-prompt-in-history | blocked-on-phase-3 | read |
@@ -155,14 +173,13 @@ MSYS_NO_PATHCONV=1 docker run --rm \
 | team-session-mode | blocked-on-phase-3 | list_agents, send_message (team) |
 | text-turn | blocked-on-phase-3 | slash commands, feedback service |
 | tool-error-details, tool-error-details-scoped | blocked-on-phase-3 | bash, run_code (PTC) |
-| tool-scheduler-recovery | blocked-on-phase-3 | todo_write |
+| tool-scheduler-recovery | CLI/SDK восстанавливает эталонный префикс, передаёт модели три результата и продолжает журнал через `todo_write` | Полное сравнение служебного журнала случая с отказом подготовки во время работы |
 
 ## Корпус `snapshots/session` и статусы
 
-Все сценарии `snapshots/session` запускаются headless-профилем с полным
-составом плагинов и потому целиком blocked-on-phase-3: даже text-only
-вариант (`text-turn`) требует slash commands и feedback service, которых нет
-в портированном SDK-составе. Группировка по семействам недостающих tools:
+Сценарии `snapshots/session` записаны в headless-профиле с полным составом
+плагинов. Для каждой группы таблица показывает пройденные проверки или
+возможности, которые требуются для полного воспроизведения.
 
 | Семейство | Сценарии | Недостающие tools/сервисы |
 |---|---|---|
@@ -171,7 +188,7 @@ MSYS_NO_PATHCONV=1 docker run --rm \
 | jobs | background-confinement-failure, background-job-admission, background-job-notice | bash, job_output, jobs service |
 | PTC | ptc-console-enabled(+scoped), ptc-inspect-image-error(+scoped), ptc-inspect-output(+scoped), ptc-node-read-only(+scoped), ptc-node-workspace(+scoped), ptc-persistent(+scoped), ptc-policy-change, ptc-read-image(+attachment-path)(+scoped), ptc-reset, ptc-scoped-repl, ptc-script-fresh, ptc-script-imports, ptc-script-retained, ptc-timeout, ptc-timeout-fallback, ptc-tool-call-limit(+scoped), ptc-turn(+scoped), ptc-workspace-context(+scoped), ptc-worktree | run_code, PTC runtime |
 | computer-use | computer-use-cua-driver-mcp(+ptc)(+scoped), computer-use-cua-driver-native, cua-native(+scoped), cua-posttool-block, cua-ptc(+scoped), cua-run-code(+ptc)(+scoped) | cua, cua_run_code |
-| MCP | mcp-empty(+ptc)(+scoped), mcp-oauth-error, mcp-resources(+ptc)(+scoped), mcp-template-error, mcp-tool-loading | MCP tools |
+| MCP | mcp-empty(+ptc)(+scoped), mcp-oauth-error, mcp-resources(+ptc)(+scoped), mcp-template-error, mcp-tool-loading | Сквозные проверки сверяют схемы, результаты и каталог для `mcp-resources` и `mcp-tool-loading` и проверяют `tools/list_changed` между шагами. Открыты полные PTC-эталоны, OAuth и шаблоны учётных данных |
 | browser-use | browser-use-chrome-devtools-mcp, browser-use-playwright-mcp, browser-use-stagehand-native | browser-use |
 | web | deepseek-fetch, web-fetch, web-fetch-transport-failure, web-search-account-billing, web-search-account-signout, web-search-api-key-billing, web-search-endpoint-guidance, web-search-legacy-endpoint-guidance, web-search-unconfigured | web_fetch, web_search |
 | subagent | product-subagent-both, product-subagent-codex, product-subagent-oar, product-subagent-result-diagnostic, subagent-acp-diagnostic, subagent-agent-preset, subagent-archive-lineage, subagent-child-question-rejection, subagent-depth-context-disabled, subagent-depth-two-rejection, subagent-durable-model-selection, subagent-max-tokens-partial, subagent-model-failure, subagent-multi, subagent-no-message-tool, subagent-parallel, subagent-published-run-failure, subagent-spawn-in-process, subagent-structured-parent, subagent-tool-filter | subagent, subagent_fork, send_message, list_agents |
@@ -196,7 +213,7 @@ MSYS_NO_PATHCONV=1 docker run --rm \
   permission-presets состава; текущий тест фиксирует воспроизводимое подмножество.
 - **session-title-after-turn**: требует LLM-провайдера заголовков и второго
   replay-маршрута в `dsh-sdk-server`.
-- **session-resume**: требует портирования восстановления сессий (отказ D7).
+- **session-resume**: расширить сравнение на состав промпта и служебные записи.
 - Wire-голдены (`notifications.expected.jsonl`/`result.expected.json`) у
   сценариев фазы 2 отсутствуют; если координатор их добавит, notification
   stream и run result следует сверять с ними напрямую через портированный

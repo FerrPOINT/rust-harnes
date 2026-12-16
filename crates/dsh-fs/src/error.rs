@@ -14,10 +14,6 @@ use dsh_tools::ToolFailure;
 pub const FS_ERROR_NAME: &str = "FsError";
 /// Error name recorded for search failures (`SearchError`).
 pub const SEARCH_ERROR_NAME: &str = "SearchError";
-/// Error name recorded for invalid model arguments (`ToolArgsError`).
-pub const ARGS_ERROR_NAME: &str = "ToolArgsError";
-/// Code of `ToolArgsError` (`INVALID_ARGS`).
-pub const INVALID_ARGS: &str = "INVALID_ARGS";
 
 /// A filesystem failure with its stable `FS_*` code.
 #[derive(Debug, thiserror::Error)]
@@ -176,14 +172,7 @@ impl SearchError {
 /// constraints the schema cannot express, as one `invalid arguments: ...`
 /// failure (TS `packages/core/tools/src/schema.ts`).
 pub fn args_error(violations: Vec<String>) -> ToolFailure {
-    ToolFailure::with_info(
-        format!("invalid arguments: {}", violations.join("; ")),
-        ToolErrorInfo {
-            name: ARGS_ERROR_NAME.to_string(),
-            code: INVALID_ARGS.to_string(),
-            reason: None,
-        },
-    )
+    ToolFailure::invalid_arguments(violations)
 }
 
 /// Classified failure identity of one filesystem or search error.

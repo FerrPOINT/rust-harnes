@@ -6,6 +6,7 @@
 //! `ToolArgsError`/`INVALID_ARGS` identity of `packages/core/tools`.
 
 use dsh_protocol::events::ToolError as ToolErrorInfo;
+use dsh_sandbox::{SandboxConfigError, SandboxError};
 use dsh_tools::ToolFailure;
 
 /// Error name recorded for executor failures (`ShellError`).
@@ -32,6 +33,12 @@ pub const SHELL_CONFIG: &str = "SHELL_CONFIG";
 /// A shell executor or configuration failure with its stable code.
 #[derive(Debug, thiserror::Error)]
 pub enum ShellError {
+    /// The process sandbox rejected the launch.
+    #[error(transparent)]
+    Sandbox(#[from] SandboxError),
+    /// The configured process sandbox could not be initialized.
+    #[error(transparent)]
+    SandboxConfig(#[from] SandboxConfigError),
     /// The workspace root could not be canonicalized or is not a directory.
     #[error("invalid workspace root \"{path}\": {detail}")]
     Root {
@@ -49,16 +56,14 @@ pub enum ShellError {
     },
     /// The platform reported ENOENT for the program or the working
     /// directory (`SUBPROCESS_SPAWN_NOT_FOUND`).
-    #[error(
-        "cannot start \"bash\": the program or the working directory does not exist ({detail})"
-    )]
+    #[error("cannot start shell: the program or the working directory does not exist ({detail})")]
     SpawnNotFound {
         /// The platform error text.
         detail: String,
     },
     /// The platform refused the spawn for another reason
     /// (`SUBPROCESS_SPAWN_FAILED`).
-    #[error("cannot start \"bash\": {detail}")]
+    #[error("cannot start shell: {detail}")]
     SpawnFailed {
         /// The platform error text.
         detail: String,
@@ -75,7 +80,7 @@ pub enum ShellError {
         detail: String,
     },
     /// Writing to the shell's stdin failed.
-    #[error("the persistent bash shell rejected the command: {detail}")]
+    #[error("shell I/O failed: {detail}")]
     Io {
         /// The host error text.
         detail: String,
@@ -86,7 +91,8 @@ impl ShellError {
     /// The stable machine-routable code.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Root { .. } | Self::Config { .. } => SHELL_CONFIG,
+            Self::Root { .. } | Self::Config { .. } | Self::SandboxConfig(_) => SHELL_CONFIG,
+            Self::Sandbox(error) => error.code(),
             Self::SpawnNotFound { .. } => SUBPROCESS_SPAWN_NOT_FOUND,
             Self::SpawnFailed { .. } => SUBPROCESS_SPAWN_FAILED,
             Self::ShellDied => SHELL_DIED,
@@ -98,6 +104,7 @@ impl ShellError {
     fn error_name(&self) -> &'static str {
         match self {
             Self::SpawnNotFound { .. } | Self::SpawnFailed { .. } => SUBPROCESS_ERROR_NAME,
+            Self::Sandbox(error) => error.name(),
             _ => SHELL_ERROR_NAME,
         }
     }
@@ -114,7 +121,12 @@ fn info(name: &str, code: &str) -> ToolErrorInfo {
 
 impl From<ShellError> for ToolFailure {
     fn from(error: ShellError) -> Self {
-        ToolFailure::with_info(error.to_string(), info(error.error_name(), error.code()))
+        match error {
+            ShellError::Sandbox(error) => error.into(),
+            error => {
+                ToolFailure::with_info(error.to_string(), info(error.error_name(), error.code()))
+            }
+        }
     }
 }
 

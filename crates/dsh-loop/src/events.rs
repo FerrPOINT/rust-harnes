@@ -239,6 +239,8 @@ pub struct AgentChannels {
     pub created: agent::Serial<AgentCreatedEvent, (), LoopError>,
     /// `agent/turn-stopping` — awaited before a turn boundary closes.
     pub turn_stopping: agent::Serial<TurnStoppingEvent, (), LoopError>,
+    /// Drain owned work before a terminal is committed, including failures and cancellation.
+    pub turn_ending: agent::Serial<dsh_protocol::events::TurnEndData, (), LoopError>,
     /// `agent/pre-step` interception.
     pub pre_step: agent::Waterfall<PreStepArgs, PreStepDecision, LoopError>,
     /// `agent/request` interception (deprecated upstream; terminal is the seed).
@@ -259,6 +261,7 @@ impl AgentChannels {
             assistant_stream: agent::Emitter::new(),
             created: agent::Serial::new(),
             turn_stopping: agent::Serial::new(),
+            turn_ending: agent::Serial::new(),
             pre_step: agent::Waterfall::new(),
             request: agent::Waterfall::new(),
             request_error: agent::Waterfall::new(),
@@ -283,6 +286,7 @@ impl Clone for AgentChannels {
             assistant_stream: self.assistant_stream.clone(),
             created: self.created.clone(),
             turn_stopping: self.turn_stopping.clone(),
+            turn_ending: self.turn_ending.clone(),
             pre_step: self.pre_step.clone(),
             request: self.request.clone(),
             request_error: self.request_error.clone(),

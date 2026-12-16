@@ -5,14 +5,16 @@
 //!
 //! Not ported (see the crate README): the Chokidar/`watchFile` watcher
 //! machinery and host-mutation invalidation, the `ctx.fs` filesystem-service
-//! reads, and non-local environment roots. Every lookup re-reads the roots,
+//! reads. Every lookup re-reads the roots,
 //! so the catalog is always fresh — the role the TS watchers served.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use dsh_fs::{FsError, WorkspacePolicy};
 
 use crate::error::{SkillError, SkillRegistryError};
 use crate::frontmatter::{ParsedSkill, SkillFileIgnored, parse_skill_content};
@@ -44,6 +46,8 @@ pub struct FileSystemSkillConfig {
     /// Bundled skill root; defaults to `$DSH_BUNDLED_SKILL_DIR` when default
     /// roots are included, otherwise mounts none.
     pub bundled_skill_dir: Option<PathBuf>,
+    /// Original project directory and its already-open workspace capability.
+    pub project_workspace: Option<(PathBuf, Arc<WorkspacePolicy>)>,
 }
 
 /// One scanned root with its catalog provenance (`SkillRoot`; `environment`
@@ -54,6 +58,32 @@ struct SkillRoot {
     source: &'static str,
     rank: f64,
     skip_system: bool,
+    project: Option<ProjectWorkspace>,
+}
+
+#[derive(Debug, Clone)]
+struct ProjectWorkspace {
+    origin: PathBuf,
+    policy: Arc<WorkspacePolicy>,
+    max_file_bytes: Option<u64>,
+}
+
+impl ProjectWorkspace {
+    fn relative<'a>(&self, path: &'a Path) -> std::io::Result<&'a Path> {
+        path.strip_prefix(&self.origin)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::PermissionDenied, error))
+    }
+
+    fn nearest_project(&self, cwd: &Path) -> PathBuf {
+        cwd.ancestors()
+            .take_while(|path| path.starts_with(&self.origin))
+            .find(|path| {
+                self.relative(path)
+                    .is_ok_and(|rel| self.policy.directory().metadata(rel.join(".git")).is_ok())
+            })
+            .unwrap_or(cwd)
+            .to_path_buf()
+    }
 }
 
 /// One root entry of a skill root (`SkillRootEntry`).
@@ -80,11 +110,11 @@ struct LocalLocator {
 /// Provider that maps local project/user skill roots into the registry.
 pub struct FileSystemSkillProvider {
     name: String,
-    include_default_roots: bool,
-    dsh_home: PathBuf,
-    agents_home: PathBuf,
+    include_project_roots: bool,
+    user_homes: Option<(PathBuf, PathBuf)>,
     custom_skill_dirs: Vec<PathBuf>,
     bundled_skill_dir: Option<PathBuf>,
+    project: Option<ProjectWorkspace>,
 }
 
 impl FileSystemSkillProvider {
@@ -125,12 +155,34 @@ impl FileSystemSkillProvider {
             .map(|path| absolutize(&path));
         Ok(Arc::new(Self {
             name,
-            include_default_roots,
-            dsh_home,
-            agents_home,
+            include_project_roots: include_default_roots,
+            user_homes: include_default_roots.then_some((dsh_home, agents_home)),
             custom_skill_dirs,
             bundled_skill_dir,
+            project: config
+                .project_workspace
+                .map(|(origin, policy)| ProjectWorkspace {
+                    origin,
+                    policy,
+                    max_file_bytes: None,
+                }),
         }))
+    }
+
+    /// Discover only project roots through an already-open workspace.
+    pub fn for_project(name: &str, policy: Arc<WorkspacePolicy>, max_file_bytes: u64) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.into(),
+            include_project_roots: true,
+            user_homes: None,
+            custom_skill_dirs: Vec::new(),
+            bundled_skill_dir: None,
+            project: Some(ProjectWorkspace {
+                origin: policy.canonical_root().to_owned(),
+                policy,
+                max_file_bytes: Some(max_file_bytes),
+            }),
+        })
     }
 
     /// The resolved provider name.
@@ -139,23 +191,26 @@ impl FileSystemSkillProvider {
     }
 
     /// The roots for one lookup, in rank order (`roots`).
-    fn roots(&self, cwd: Option<&Path>) -> Vec<SkillRoot> {
+    fn roots(&self, project: Option<ProjectWorkspace>, cwd: Option<&Path>) -> Vec<SkillRoot> {
         let mut roots = Vec::new();
-        if self.include_default_roots
+        if self.include_project_roots
             && let Some(cwd) = cwd
+            && let Some(project) = project
         {
-            let project_root = find_project_root(cwd);
+            let project_root = project.nearest_project(cwd);
             roots.push(SkillRoot {
                 path: project_root.join(".dsh").join("skills"),
                 source: SOURCE_PROJECT_DSH,
                 rank: PROJECT_DSH_RANK,
                 skip_system: false,
+                project: Some(project.clone()),
             });
             roots.push(SkillRoot {
                 path: project_root.join(".agents").join("skills"),
                 source: SOURCE_PROJECT_AGENTS,
                 rank: PROJECT_AGENTS_RANK,
                 skip_system: false,
+                project: Some(project),
             });
         }
         for custom in &self.custom_skill_dirs {
@@ -164,20 +219,23 @@ impl FileSystemSkillProvider {
                 source: SOURCE_CUSTOM,
                 rank: CUSTOM_RANK,
                 skip_system: false,
+                project: None,
             });
         }
-        if self.include_default_roots {
+        if let Some((dsh_home, agents_home)) = &self.user_homes {
             roots.push(SkillRoot {
-                path: self.dsh_home.join("skills"),
+                path: dsh_home.join("skills"),
                 source: SOURCE_USER_DSH,
                 rank: USER_DSH_RANK,
                 skip_system: true,
+                project: None,
             });
             roots.push(SkillRoot {
-                path: self.agents_home.join("skills"),
+                path: agents_home.join("skills"),
                 source: SOURCE_USER_AGENTS,
                 rank: USER_AGENTS_RANK,
                 skip_system: false,
+                project: None,
             });
         }
         if let Some(bundled) = &self.bundled_skill_dir {
@@ -186,9 +244,30 @@ impl FileSystemSkillProvider {
                 source: SOURCE_BUNDLED,
                 rank: BUNDLED_SKILL_RANK,
                 skip_system: false,
+                project: None,
             });
         }
         roots
+    }
+
+    fn project(&self, cwd: Option<&Path>) -> Result<Option<ProjectWorkspace>, SkillError> {
+        let Some(cwd) = cwd.filter(|_| self.include_project_roots) else {
+            return Ok(None);
+        };
+        if let Some(project) = &self.project {
+            project
+                .relative(cwd)
+                .map_err(|error| read_failed(cwd, &error))?;
+            return Ok(Some(project.clone()));
+        }
+        let origin = find_project_root(cwd);
+        let policy = WorkspacePolicy::new(&origin)
+            .map_err(|error| SkillError::read_failed(error.to_string()))?;
+        Ok(Some(ProjectWorkspace {
+            origin,
+            policy: Arc::new(policy),
+            max_file_bytes: None,
+        }))
     }
 }
 
@@ -204,7 +283,8 @@ impl SkillProvider for FileSystemSkillProvider {
         &self,
         options: &SkillLookupOptions,
     ) -> Result<SkillProviderObservation, SkillError> {
-        let roots = self.roots(options.cwd.as_deref());
+        let cwd = options.cwd.as_deref();
+        let roots = self.roots(self.project(cwd)?, cwd);
         let mut complete = true;
         let mut candidates = Vec::new();
         for root in &roots {
@@ -233,7 +313,7 @@ impl SkillProvider for FileSystemSkillProvider {
     async fn get(
         &self,
         candidate: &SkillCandidate,
-        _options: &SkillLookupOptions,
+        options: &SkillLookupOptions,
     ) -> Result<Option<SkillDefinition>, SkillError> {
         let locator: LocalLocator =
             serde_json::from_value(candidate.locator.clone()).map_err(|error| {
@@ -241,7 +321,17 @@ impl SkillProvider for FileSystemSkillProvider {
                     "skill candidate locator is malformed: {error}"
                 ))
             })?;
-        let Some((parsed, resolved_path)) = parse_skill_file(&locator.path).await? else {
+        let project = match candidate.summary.source.as_str() {
+            SOURCE_PROJECT_DSH | SOURCE_PROJECT_AGENTS => {
+                Some(self.project(options.cwd.as_deref())?.ok_or_else(|| {
+                    SkillError::invalid_definition("project skill requires a workspace")
+                })?)
+            }
+            _ => None,
+        };
+        let Some((parsed, resolved_path)) =
+            parse_skill_file(&locator.path, project.as_ref()).await?
+        else {
             return Ok(None);
         };
         Ok(Some(SkillDefinition {
@@ -268,7 +358,15 @@ async fn discover_root(
     root: &SkillRoot,
     provider: &str,
 ) -> Result<Vec<SkillCandidate>, SkillError> {
-    let mut entries = list_root_entries(&root.path).await?;
+    let mut entries = if let Some(project) = &root.project {
+        let path = root.path.clone();
+        let project = project.clone();
+        tokio::task::spawn_blocking(move || list_project_entries(&project, &path))
+            .await
+            .map_err(|error| SkillError::read_failed(error.to_string()))??
+    } else {
+        list_root_entries(&root.path).await?
+    };
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     let mut skills = Vec::new();
     for entry in entries {
@@ -286,7 +384,9 @@ async fn discover_root(
             },
             _ => continue,
         };
-        let Some((parsed, resolved_path)) = parse_skill_file(&locator.path).await? else {
+        let Some((parsed, resolved_path)) =
+            parse_skill_file(&locator.path, root.project.as_ref()).await?
+        else {
             continue;
         };
         skills.push(SkillCandidate {
@@ -312,6 +412,39 @@ async fn discover_root(
         });
     }
     Ok(skills)
+}
+
+fn list_project_entries(
+    project: &ProjectWorkspace,
+    root: &Path,
+) -> Result<Vec<SkillRootEntry>, SkillError> {
+    let relative = project
+        .relative(root)
+        .map_err(|error| read_failed(root, &error))?;
+    let dir = project.policy.directory();
+    let directory = match dir.read_dir(relative) {
+        Ok(directory) => directory,
+        Err(error) if is_absent_path_error(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(read_failed(root, &error)),
+    };
+    let mut entries = Vec::new();
+    for entry in directory {
+        let name = entry
+            .map_err(|error| read_failed(root, &error))?
+            .file_name();
+        let path = root.join(&name);
+        let kind = match dir.metadata(relative.join(&name)) {
+            Ok(metadata) if metadata.is_dir() => EntryKind::Directory,
+            Ok(metadata) if metadata.is_file() => EntryKind::File,
+            Ok(_) => EntryKind::Other,
+            Err(error) => {
+                tracing::warn!("project skill entry {} ignored: {error}", path.display());
+                EntryKind::Other
+            }
+        };
+        entries.push(SkillRootEntry { name, kind, path });
+    }
+    Ok(entries)
 }
 
 /// List one root's entries (`listSkillRootEntriesFromNode`); absent roots
@@ -378,13 +511,30 @@ async fn list_root_entries(root: &Path) -> Result<Vec<SkillRootEntry>, SkillErro
 /// Read and parse one skill file (`parseSkillFile`); rejected files warn and
 /// yield `None`, absent files yield `None`, other read failures propagate as
 /// `SKILL_READ_FAILED`.
-async fn parse_skill_file(path: &Path) -> Result<Option<(ParsedSkill, PathBuf)>, SkillError> {
-    let resolved = match tokio::fs::canonicalize(path).await {
-        Ok(resolved) => resolved,
-        Err(error) if is_absent_path_error(&error) => return Ok(None),
-        Err(error) => return Err(read_failed(path, &error)),
+async fn parse_skill_file(
+    path: &Path,
+    project: Option<&ProjectWorkspace>,
+) -> Result<Option<(ParsedSkill, PathBuf)>, SkillError> {
+    let (resolved, result) = if let Some(project) = project {
+        let project = project.clone();
+        let path = path.to_path_buf();
+        let loaded = tokio::task::spawn_blocking(move || read_project_skill(&project, &path))
+            .await
+            .map_err(|error| SkillError::read_failed(error.to_string()))??;
+        let Some((resolved, bytes)) = loaded else {
+            return Ok(None);
+        };
+        (resolved, Ok(bytes))
+    } else {
+        let resolved = match tokio::fs::canonicalize(path).await {
+            Ok(resolved) => resolved,
+            Err(error) if is_absent_path_error(&error) => return Ok(None),
+            Err(error) => return Err(read_failed(path, &error)),
+        };
+        let result = tokio::fs::read(&resolved).await;
+        (resolved, result)
     };
-    let bytes = match tokio::fs::read(&resolved).await {
+    let bytes = match result {
         Ok(bytes) => bytes,
         Err(error) if is_absent_path_error(&error) => return Ok(None),
         Err(error) => return Err(read_failed(path, &error)),
@@ -398,6 +548,54 @@ async fn parse_skill_file(path: &Path) -> Result<Option<(ParsedSkill, PathBuf)>,
             Ok(None)
         }
     }
+}
+
+fn read_project_skill(
+    project: &ProjectWorkspace,
+    path: &Path,
+) -> Result<Option<(PathBuf, Vec<u8>)>, SkillError> {
+    let dir = project.policy.directory();
+    let relative = project
+        .relative(path)
+        .map_err(|error| read_failed(path, &error))?;
+    let resolved = match dir.canonicalize(relative) {
+        Ok(resolved) => resolved,
+        Err(error) if is_absent_path_error(&error) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            tracing::warn!("project skill file {} ignored: {error}", path.display());
+            return Ok(None);
+        }
+        Err(error) => return Err(read_failed(path, &error)),
+    };
+    let target = project
+        .policy
+        .resolve(&resolved)
+        .map_err(|error| SkillError::read_failed(error.to_string()))?;
+    let mut file = match project.policy.open_regular(&target) {
+        Ok(file) => file,
+        Err(FsError::NotFound { .. } | FsError::NotRegularFile { .. }) => return Ok(None),
+        Err(error @ (FsError::OutsideRoot { .. } | FsError::PermissionDenied { .. })) => {
+            tracing::warn!("project skill file {} ignored: {error}", path.display());
+            return Ok(None);
+        }
+        Err(error) => return Err(SkillError::read_failed(error.to_string())),
+    };
+    let mut bytes = Vec::new();
+    if let Some(max_bytes) = project.max_file_bytes {
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| read_failed(path, &error))?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(SkillError::read_failed(format!(
+                "skill file {} exceeds the workspace transfer limit",
+                path.display(),
+            )));
+        }
+    } else {
+        file.read_to_end(&mut bytes)
+            .map_err(|error| read_failed(path, &error))?;
+    }
+    Ok(Some((project.origin.join(resolved), bytes)))
 }
 
 /// The `SKILL_READ_FAILED` wrapper for host filesystem failures
@@ -563,6 +761,7 @@ mod tests {
             agents_home: Some(home.agents_home.clone()),
             custom_skill_dirs: vec![home.custom.clone()],
             bundled_skill_dir: Some(home.bundled.clone()),
+            project_workspace: None,
         })
         .expect("provider")
     }
@@ -825,6 +1024,51 @@ mod tests {
             resolve_root(None, None, || Some(PathBuf::from("/fallback"))).expect("resolve");
         assert_eq!(from_fallback, PathBuf::from("/fallback"));
         assert!(resolve_root(None, None, || None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_skills_cannot_follow_links_outside_the_workspace() {
+        let home = setup();
+        let outside = home
+            .project
+            .parent()
+            .expect("project parent")
+            .join("outside");
+        write_flat_skill(&outside, "outside-skill", "Outside project");
+        let root = home.project.join(".agents/skills");
+        write_flat_skill(&root, "inside-skill", "Inside project");
+        std::fs::create_dir(root.join("nested")).expect("nested skill directory");
+        std::os::unix::fs::symlink(
+            outside.join("outside-skill.md"),
+            root.join("nested/SKILL.md"),
+        )
+        .expect("external skill file link");
+        std::fs::create_dir(home.project.join(".dsh")).expect("DSH config root");
+        std::os::unix::fs::symlink(&outside, home.project.join(".dsh/skills"))
+            .expect("external root link");
+        let provider = provider(&home);
+        let lookup = options(&home);
+        let observation = provider.list(&lookup).await.expect("list");
+        let names: Vec<_> = observation
+            .candidates
+            .iter()
+            .map(|candidate| candidate.summary.name.as_str())
+            .collect();
+        assert_eq!(names, ["inside-skill"]);
+
+        let candidate = &observation.candidates[0];
+        let path = root.join("inside-skill.md");
+        std::fs::rename(&path, root.join("old.md")).expect("move skill file");
+        std::os::unix::fs::symlink(outside.join("outside-skill.md"), path)
+            .expect("replace already-discovered skill with a link");
+        assert!(
+            provider
+                .get(candidate, &lookup)
+                .await
+                .expect("get")
+                .is_none()
+        );
     }
 
     #[cfg(unix)]

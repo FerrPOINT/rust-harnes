@@ -64,6 +64,7 @@ async fn skill_load_snapshot_replays() {
         agents_home: Some(temp.path().join("home/.agents")),
         custom_skill_dirs: Vec::new(),
         bundled_skill_dir: None,
+        project_workspace: None,
     })
     .expect("provider");
     let _provider = skills.register_provider(provider).expect("registers");

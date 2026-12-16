@@ -62,6 +62,9 @@ Golden-файлы `fixtures/` — это не побайтовая копия ф
 - Строки `plugin:*` (`plugin:worktree/created`, `plugin:worktree/entered`,
   `plugin:timeline/tree`) покрываются открытой схемой
   `session-events/plugin-record.json`: тип по шаблону, `data` — любой JSON.
+- Общее правило чтения сессии распространяется на любую неизвестную метку
+  типа с явным `ignorable: true`. Читатель сохраняет непрозрачный payload и
+  метаданные этой записи. Известные типы проверяются по своим схемам.
 
 ## Проверка
 

@@ -1,8 +1,7 @@
 //! The `read` tool: bounded UTF-8 reads with line-numbered output. Port of
-//! `packages/fs/tool-fs/src/read.ts` without the streaming branch (the Rust
-//! port reads whole files; the TS stream path exists to bound memory on
-//! size-unknown backends) and without the observation emission (the
-//! observation policy is not ported).
+//! `packages/fs/tool-fs/src/read.ts`. Input is streamed into a bounded
+//! window. The workspace and session attachment readers grant distinct
+//! capabilities.
 
 use std::sync::Arc;
 
@@ -11,26 +10,26 @@ use dsh_protocol::message::ContentBlock;
 use dsh_tools::{Tool, ToolFailure, ToolRunContext};
 use serde_json::{Map, Value, json};
 
-use crate::FsContext;
 use crate::args::{self, ParamKind, ParamSpec};
 use crate::error::FsError;
 use crate::language::lang_hint_for_path;
-use crate::window::{ReadWindow, build_window, format_read_output};
-
-/// How many leading bytes are sampled for the NUL binary check (the TS text
-/// rule on the leading sample).
-const BINARY_SAMPLE_BYTES: usize = 8192;
+use crate::window::{ReadWindow, format_read_output, read_window};
+use crate::{AttachmentReader, FsContext};
 
 const DESCRIPTION: &str = "Read a UTF-8 text file and return line-numbered content.";
 
 /// The `read` tool.
 pub struct ReadTool {
     ctx: Arc<FsContext>,
+    attachment_reader: Option<Arc<dyn AttachmentReader>>,
     parameters: Map<String, Value>,
 }
 
 impl ReadTool {
-    pub(crate) fn new(ctx: &Arc<FsContext>) -> Self {
+    pub(crate) fn new(
+        ctx: &Arc<FsContext>,
+        attachment_reader: Option<Arc<dyn AttachmentReader>>,
+    ) -> Self {
         let caps = &ctx.config;
         let parameters = args::parameters_schema(&[
             ParamSpec {
@@ -57,6 +56,7 @@ impl ReadTool {
         ]);
         Self {
             ctx: ctx.clone(),
+            attachment_reader,
             parameters,
         }
     }
@@ -88,26 +88,6 @@ fn parse_read_args(args: &Value, max_limit: u64) -> Result<ReadInput, ToolFailur
         file_path,
         offset,
         limit,
-    })
-}
-
-/// Decode a regular file as UTF-8 text with the TS text rules: the leading
-/// sample must not contain NUL, and the whole content must be valid UTF-8.
-fn read_text(target: &crate::policy::ResolvedTarget) -> Result<String, FsError> {
-    let bytes = std::fs::read(&target.absolute)
-        .map_err(|error| FsError::from_io(&error, "read", &target.display))?;
-    let sample = &bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)];
-    if sample.contains(&0) {
-        return Err(FsError::NotText {
-            verb: "read",
-            path: target.display.clone(),
-            reason: "binary file",
-        });
-    }
-    String::from_utf8(bytes).map_err(|_| FsError::NotText {
-        verb: "read",
-        path: target.display.clone(),
-        reason: "invalid UTF-8 text",
     })
 }
 
@@ -150,29 +130,27 @@ impl Tool for ReadTool {
             args,
         )?;
         let input = parse_read_args(args, self.ctx.config.read_limit)?;
-        let target = self.ctx.policy.resolve(&input.file_path)?;
-        let metadata = std::fs::metadata(&target.absolute)
-            .map_err(|error| FsError::from_io(&error, "read", &target.display))?;
-        if !metadata.is_file() {
-            return Err(FsError::NotRegularFile {
-                verb: "read",
-                path: target.display.clone(),
-            }
-            .into());
-        }
-        let text = read_text(&target)?;
-        let window = build_window(
-            &text,
-            &ReadWindow {
-                offset: input.offset,
-                limit: input.limit,
-                max_line_length: self.ctx.config.read_max_line_length,
-                max_bytes: self.ctx.config.read_max_bytes,
-            },
-            &target.display,
-        )?;
+        let (file, display) = self
+            .ctx
+            .open_read(&input.file_path, self.attachment_reader.as_deref())
+            .await?;
+        let request = ReadWindow {
+            offset: input.offset,
+            limit: input.limit,
+            max_line_length: self.ctx.config.read_max_line_length,
+            max_bytes: self.ctx.config.read_max_bytes,
+        };
+        let rendered_path = display.clone();
+        let window =
+            tokio::task::spawn_blocking(move || read_window(file, &request, &rendered_path))
+                .await
+                .map_err(|error| FsError::Io {
+                    verb: "read",
+                    path: display.clone(),
+                    detail: error.to_string(),
+                })??;
         Ok(json!({
-            "path": target.display,
+            "path": display,
             "offset": input.offset,
             "lines": window
                 .lines

@@ -1,4 +1,4 @@
-//! The headless profile: one task, one fresh session, one run to quiescence
+//! The headless profile: one task and one run to quiescence on an owned session
 //! — the port of the TS `@deepseek-ai/dsh-headless` runner
 //! (`packages/bundle/headless/src/index.ts` and `json-stream.ts`).
 //!
@@ -7,41 +7,37 @@
 //! to stderr in text mode. The exit code is 0 exactly when the terminal turn
 //! completed, as the TS runner decides.
 //!
-//! Not ported (see the crate README): `--session-id` adoption (dsh-loop does
-//! not restore persisted sessions), permission/approval flags (the ported
-//! composition has no approval service), and the `--json` payload bounding.
+//! The crate README describes permission/approval flags and the `--json`
+//! payload bounding still awaiting porting.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dsh_llm::assistant_stream::stream_usage;
 use dsh_llm::deepseek::{DEFAULT_PROVIDER_ID, DeepSeekProvider};
-use dsh_loop::AgentStatus;
 use dsh_loop::driver::{AgentLoop, AgentOptions};
 use dsh_loop::events::{AgentErrorEvent, AssistantStreamFrame, AssistantStreamFrameKind};
 use dsh_loop::session::{LoopSession, system_clock};
 use dsh_loop::title::{FallbackTitleConfig, install_fallback_title};
 use dsh_protocol::events::{
-    ApprovalPolicy, ApprovalPolicyData, PermissionPresetData, SandboxMode, SandboxModeData,
+    ApprovalPolicy, ApprovalPolicyData, ModelSelectionData, PermissionPresetData, SandboxModeData,
     SessionEvent, SessionEventKind, SurfaceOp, TurnEndReason,
 };
-use dsh_protocol::ids::{MessageId, SessionId, TimestampMs};
+use dsh_protocol::ids::{MessageId, ReasoningEffortId, SessionId, TimestampMs};
 use dsh_protocol::llm::StreamChunk;
 use dsh_protocol::message::{ContentBlock, MessageSource, TokenUsage, UserMessage, UserRole};
-use dsh_protocol::session::{SessionHeader, SessionHeaderType};
-use dsh_sdk_server::prompt::{CwdRegistry, SdkSystemPrompt};
-use dsh_sdk_server::working_directory::WorkingDirectory;
-use dsh_session::{CreateOptions, JsonlStore, SessionStore};
+use dsh_protocol::session::{SessionHeader, SessionHeaderType, SessionRecord};
+use dsh_sdk_server::prompt::SdkSystemPrompt;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use dsh_sdk_server::working_directory::SshWorkspace;
+use dsh_sdk_server::working_directory::{WorkspaceFiles, validate_local_session};
+use dsh_session::{CreateOptions, JsonlStore, SessionAccess, SessionHandle, SessionStore};
 use dsh_tools::ToolRegistry;
 use serde_json::{Value, json};
 
 use crate::cli::HeadlessInvocation;
-use crate::config::ResolvedConfig;
+use crate::config::{ResolvedConfig, session_workspace};
 use crate::error::CliError;
-
-/// The permission preset every headless session starts with (the SDK
-/// composition's `DEFAULT_PRESET`; the headless bundle grants workspace-write
-/// through a sandbox policy the ported runtime does not ship).
-const DEFAULT_PRESET: &str = "danger-full-access";
 
 fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
     mutex
@@ -352,18 +348,27 @@ impl ReasoningStream {
     }
 }
 
-/// Run one task through one agent and return the process exit code.
-pub async fn run(
+enum HeadlessEnvironment {
+    Local,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Ssh(Arc<SshWorkspace>),
+}
+
+async fn create_session(
+    store: &JsonlStore,
     config: &ResolvedConfig,
-    invocation: &HeadlessInvocation,
-) -> Result<i32, CliError> {
-    let cwd = config.working_directory.to_string_lossy().into_owned();
-    let session_id = SessionId::new(format!("session-{}", uuid::Uuid::new_v4()));
-    let store = JsonlStore::new(&config.sessions_dir);
+    id: &SessionId,
+    environment: &HeadlessEnvironment,
+) -> Result<LoopSession, CliError> {
+    let cwd = match environment {
+        HeadlessEnvironment::Local => config.working_directory.to_string_lossy().into_owned(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        HeadlessEnvironment::Ssh(ssh) => ssh.origin().to_owned(),
+    };
     let header = SessionHeader {
         record_type: SessionHeaderType::Expected,
         version: dsh_session::CURRENT_FORMAT_VERSION,
-        id: session_id.clone(),
+        id: id.clone(),
         created_at: TimestampMs((system_clock())()),
         cwd: Some(cwd.clone()),
         parent_session: None,
@@ -372,30 +377,47 @@ pub async fn run(
         delegation_depth: 0,
         agent_preset: None,
     };
-    let handle = store.create(&header, CreateOptions::default()).await?;
-    let session = LoopSession::from_handle(handle, system_clock());
+    let handle = match environment {
+        HeadlessEnvironment::Local => store.create(&header, CreateOptions::default()).await?,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        HeadlessEnvironment::Ssh(ssh) => {
+            store
+                .create_remote(
+                    &header,
+                    ssh.binding(&cwd),
+                    SandboxModeData {
+                        mode: config.permission_mode,
+                        source: None,
+                    },
+                )
+                .await?
+        }
+    };
+    let session = LoopSession::from_handle(handle, system_clock(), None).await?;
     // The three setup events of the ported composition (as `SdkServer`
     // records them); they precede the observers, so the projection opens with
     // the `session` line, not with policy noise.
     session
         .append(
             SessionEventKind::PermissionPreset(PermissionPresetData {
-                preset: DEFAULT_PRESET.to_string(),
+                preset: config.permission_mode.as_str().to_string(),
             }),
             None,
             None,
         )
         .await?;
-    session
-        .append(
-            SessionEventKind::SandboxMode(SandboxModeData {
-                mode: SandboxMode::DangerFullAccess,
-                source: None,
-            }),
-            None,
-            None,
-        )
-        .await?;
+    if matches!(environment, HeadlessEnvironment::Local) {
+        session
+            .append(
+                SessionEventKind::SandboxMode(SandboxModeData {
+                    mode: config.permission_mode,
+                    source: None,
+                }),
+                None,
+                None,
+            )
+            .await?;
+    }
     session
         .append(
             SessionEventKind::ApprovalPolicy(ApprovalPolicyData {
@@ -406,29 +428,206 @@ pub async fn run(
             None,
         )
         .await?;
+    Ok(session)
+}
+
+/// A headless invocation may only adopt the workspace capability it owns.
+/// Validate before recovery writes or submission, and repeat under the lease.
+async fn check_adoptable(
+    handle: &dyn SessionHandle,
+    root: &Path,
+    environment: &HeadlessEnvironment,
+) -> Result<Option<WorkspaceFiles>, CliError> {
+    let header = handle.header();
+    let id = &header.id;
+    if header.origin.is_some() {
+        return Err(CliError::Runtime(format!(
+            "session \"{id}\" is a child session and cannot be driven directly"
+        )));
+    }
+    let workspace = match environment {
+        HeadlessEnvironment::Local => {
+            validate_local_session(handle)
+                .await
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            Some(session_workspace(handle, root)?)
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        HeadlessEnvironment::Ssh(ssh) => {
+            ssh.validate_resume(handle)
+                .await
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            None
+        }
+    };
+    let records = handle.read(0, None).await?;
+    let mut preset = header.agent_preset.as_deref();
+    let mut directory = None;
+    for record in &records {
+        let SessionRecord::Event(event) = record else {
+            continue;
+        };
+        match &event.kind {
+            SessionEventKind::AgentPresetSelected(data) => {
+                if data.agent_preset.is_empty() {
+                    return Err(CliError::Runtime(format!(
+                        "session \"{id}\" records an empty agent preset"
+                    )));
+                }
+                preset = Some(&data.agent_preset);
+            }
+            SessionEventKind::WorkspaceRootChange(data) => directory = Some(data),
+            _ => {}
+        }
+    }
+    if let Some(preset) = preset {
+        return Err(CliError::Runtime(format!(
+            "session \"{id}\" runs under agent preset {preset:?}, unavailable in headless"
+        )));
+    }
+    if let (Some(workspace), Some(directory)) = (&workspace, directory) {
+        workspace
+            .at(&directory.cwd)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+    }
+    Ok(workspace)
+}
+
+async fn resume_session(
+    store: &JsonlStore,
+    id: &SessionId,
+    root: &Path,
+    environment: &HeadlessEnvironment,
+) -> Result<(LoopSession, Option<WorkspaceFiles>), CliError> {
+    let preview = store.open(id, SessionAccess::Read).await?;
+    check_adoptable(preview.as_ref(), root, environment).await?;
+    preview.close().await?;
+    let writer = store.open(id, SessionAccess::Write).await?;
+    let workspace = check_adoptable(writer.as_ref(), root, environment).await?;
+    Ok((
+        LoopSession::from_handle(writer, system_clock(), None).await?,
+        workspace,
+    ))
+}
+
+/// Run one task through one agent and return the process exit code.
+pub async fn run(
+    config: &ResolvedConfig,
+    invocation: &HeadlessInvocation,
+    registry: ToolRegistry,
+    mcp: Option<Arc<dsh_mcp::McpManager>>,
+    credentials: Arc<dsh_config::Credentials>,
+) -> Result<i32, CliError> {
+    let store = JsonlStore::for_workspace(&config.sessions_dir, &config.working_directory)?;
+    let attachments = dsh_attachment::AttachmentStore::under_catalog(store.root());
+    JsonlStore::for_workspace(attachments.root(), &config.working_directory)?;
+    let mut content = vec![ContentBlock::Text {
+        text: invocation.task.clone(),
+    }];
+    for path in &invocation.attach_file {
+        let attachment = attach_file(&attachments, path)?;
+        content.push(ContentBlock::File { attachment });
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let environment = match &config.ssh {
+        Some(ssh) => HeadlessEnvironment::Ssh(Arc::new(
+            SshWorkspace::connect(ssh)
+                .await
+                .map_err(|error| CliError::Runtime(error.to_string()))?,
+        )),
+        None => HeadlessEnvironment::Local,
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let environment = HeadlessEnvironment::Local;
+    let (session, workspace) = match &invocation.session_id {
+        Some(id) => resume_session(&store, id, &config.working_directory, &environment).await?,
+        None => {
+            let workspace = match &environment {
+                HeadlessEnvironment::Local => Some(
+                    WorkspaceFiles::new(&config.working_directory)
+                        .map_err(|error| CliError::Runtime(error.to_string()))?,
+                ),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                HeadlessEnvironment::Ssh(_) => None,
+            };
+            let id = SessionId::new(format!("session-{}", uuid::Uuid::new_v4()));
+            (
+                create_session(&store, config, &id, &environment).await?,
+                workspace,
+            )
+        }
+    };
+    let session_id = session.id().await;
+    let cwd = session.workspace().await?.current;
     let title_guard = install_fallback_title(&session, FallbackTitleConfig::default());
 
-    let cwd_registry = CwdRegistry::default();
-    lock(&cwd_registry).insert(
-        session_id.as_str().to_string(),
-        Arc::new(WorkingDirectory::new(cwd.clone())),
+    let hooks = dsh_sdk_server::subagents::SubagentHooks::default()
+        .with_mcp(mcp.clone())
+        .with_lsp(config.lsp.clone())
+        .with_persistent_bash(config.persistent_bash.clone());
+    #[cfg(target_os = "linux")]
+    let hooks = hooks.with_local_ptc(config.local_ptc.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let hooks = match &environment {
+        HeadlessEnvironment::Ssh(ssh) => hooks.with_ssh(Arc::clone(ssh)),
+        HeadlessEnvironment::Local => hooks,
+    };
+    let prompt = match environment {
+        HeadlessEnvironment::Local => {
+            let prompt = SdkSystemPrompt::new(
+                Arc::new(
+                    workspace.ok_or_else(|| CliError::Runtime("missing local workspace".into()))?,
+                ),
+                None,
+                attachments.clone(),
+            )?
+            .with_lsp(config.lsp.clone())
+            .with_persistent_bash(config.persistent_bash.clone());
+            #[cfg(target_os = "linux")]
+            let prompt = prompt.with_local_ptc(config.local_ptc.clone());
+            prompt
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        HeadlessEnvironment::Ssh(ssh) => SdkSystemPrompt::for_ssh(ssh, attachments.clone())?,
+    };
+    let prompt = Arc::new(prompt.with_mcp(mcp));
+    let provider = Arc::new(
+        DeepSeekProvider::new(config.deepseek()?.clone())?
+            .with_credential_store(credentials)
+            .with_attachments(attachments.clone()),
     );
-    let prompt = Arc::new(SdkSystemPrompt::new(cwd_registry));
-    let provider = Arc::new(DeepSeekProvider::new(config.deepseek.clone())?);
-    let agent_loop = AgentLoop::new(ToolRegistry::new(), prompt).with_provider(provider);
+    let agent_loop = AgentLoop::new(registry, prompt)
+        .with_compaction(config.compaction.clone())
+        .with_attachments(attachments.clone())
+        .with_provider(provider);
+    let selection = ModelSelectionData {
+        provider: DEFAULT_PROVIDER_ID.to_string(),
+        model: config.model.clone(),
+        reasoning_effort: config
+            .reasoning_effort
+            .map(|effort| ReasoningEffortId::new(effort.as_str())),
+    };
     let agent = agent_loop
         .create(
             session.clone(),
             AgentOptions {
-                provider: Some(DEFAULT_PROVIDER_ID.to_string()),
-                model: Some(config.model.clone()),
-                reasoning_effort: config
-                    .reasoning_effort
-                    .map(|effort| dsh_protocol::ids::ReasoningEffortId::new(effort.as_str())),
+                provider: Some(selection.provider.clone()),
+                model: Some(selection.model.clone()),
+                reasoning_effort: selection.reasoning_effort.clone(),
                 max_tokens: config.max_tokens,
             },
         )
         .await?;
+    agent.model().select_route(selection).await?;
+    let subagents = dsh_sdk_server::subagents::Subagents::attach(
+        &agent,
+        agent_loop,
+        store,
+        attachments,
+        config.max_tokens,
+        hooks,
+    )
+    .await?;
 
     let state = Arc::new(Mutex::new(RunState {
         outcome: Outcome::default(),
@@ -491,11 +690,15 @@ pub async fn run(
         }
     });
 
-    let run_result = drive(&agent, &session, &invocation.task).await;
+    let run_result = match subagents.recover().await {
+        Ok(()) => drive(&agent, &session, &subagents, content).await,
+        Err(error) => Err(error.into()),
+    };
     lock(&reasoning).close();
     let settle = settle(&state, &session_id, invocation.json, run_result);
     // Teardown runs even when the run failed; a teardown failure of a failed
     // run is logged behind the original error.
+    subagents.shutdown().await;
     let teardown = agent
         .shutdown()
         .await
@@ -512,28 +715,43 @@ pub async fn run(
     }
 }
 
+fn attach_file(
+    store: &dsh_attachment::AttachmentStore,
+    path: &Path,
+) -> Result<dsh_protocol::message::FileAttachmentRef, CliError> {
+    let error = |detail| CliError::Runtime(format!("attachment {}: {detail}", path.display()));
+    let metadata = std::fs::metadata(path).map_err(|e| error(e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(error("expected a regular file".to_owned()));
+    }
+    let file = std::fs::File::open(path).map_err(|e| error(e.to_string()))?;
+    let name = path
+        .file_name()
+        .map_or_else(|| "file".into(), std::ffi::OsStr::to_string_lossy);
+    store
+        .save_file(file, &name)
+        .map_err(|e| error(e.to_string()))
+}
+
 /// Submit the task and wait for the agent to settle (`agent.followup` + the
 /// idle wait of `SdkServer::wait`).
-async fn drive(agent: &dsh_loop::Agent, session: &LoopSession, task: &str) -> Result<(), CliError> {
+async fn drive(
+    agent: &dsh_loop::Agent,
+    session: &LoopSession,
+    subagents: &dsh_sdk_server::subagents::Subagents,
+    content: Vec<ContentBlock>,
+) -> Result<(), CliError> {
     let message = UserMessage {
         role: UserRole::Expected,
         id: MessageId::new(uuid::Uuid::new_v4().to_string()),
-        content: vec![ContentBlock::Text {
-            text: task.to_string(),
-        }],
+        content,
         source: MessageSource::User {
             client_time_zone: None,
             rpc_id: None,
         },
     };
     agent.followup(message).await?;
-    loop {
-        agent.when_idle().await;
-        let idle_len = session.len().await;
-        if agent.status() == AgentStatus::Idle && session.len().await == idle_len {
-            break;
-        }
-    }
+    subagents.wait().await;
     session.flush().await?;
     Ok(())
 }

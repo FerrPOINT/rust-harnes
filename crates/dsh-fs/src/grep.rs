@@ -306,21 +306,26 @@ fn collect_matches(
     include: Option<&globset::GlobMatcher>,
 ) -> Result<Vec<GrepMatch>, SearchError> {
     let mut matches = Vec::new();
-    let mut stack: Vec<std::path::PathBuf> = Vec::new();
-    if search_root.absolute.is_dir() {
-        stack.push(search_root.absolute.clone());
-    } else if search_root.absolute.is_file() {
-        // A file target is searched directly (ripgrep accepts a file path).
-        stack.push(search_root.absolute.clone());
-    } else {
-        return Err(SearchError::Failed(format!(
-            "grep could not search \"{}\": not found",
-            search_root.display
-        )));
-    }
-    while let Some(entry_path) = stack.pop() {
-        if entry_path.is_dir() {
-            let entries = match std::fs::read_dir(&entry_path) {
+    let workspace = &ctx.policy.dir;
+    let root_kind = match workspace.metadata(&search_root.relative) {
+        Ok(metadata) if metadata.is_file() || metadata.is_dir() => metadata.file_type(),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(SearchError::Failed(format!(
+                "grep could not search \"{}\": {error}",
+                search_root.display
+            )));
+        }
+        _ => {
+            return Err(SearchError::Failed(format!(
+                "grep could not search \"{}\": not found",
+                search_root.display
+            )));
+        }
+    };
+    let mut stack = vec![(search_root.relative.clone(), root_kind)];
+    while let Some((entry_path, kind)) = stack.pop() {
+        if kind.is_dir() {
+            let entries = match workspace.read_dir(&entry_path) {
                 Ok(entries) => entries,
                 Err(error) => {
                     tracing::warn!("grep skipped {}: {error}", entry_path.display());
@@ -330,7 +335,7 @@ fn collect_matches(
             let mut names = Vec::new();
             for entry in entries {
                 match entry {
-                    Ok(entry) => names.push(entry.path()),
+                    Ok(entry) => names.push(entry),
                     Err(error) => {
                         tracing::warn!(
                             "grep skipped an entry in {}: {error}",
@@ -339,41 +344,30 @@ fn collect_matches(
                     }
                 }
             }
-            names.sort();
+            names.sort_by_key(|entry| entry.file_name());
             // LIFO stack: push in reverse so traversal pops ascending names
             // (a stable, first-seen file order for the match grouping).
-            for path in names.into_iter().rev() {
-                let is_dir = path.is_dir();
-                let is_symlink = std::fs::symlink_metadata(&path)
-                    .map(|metadata| metadata.file_type().is_symlink())
-                    .unwrap_or(false);
-                if is_symlink {
+            for entry in names.into_iter().rev() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name();
+                if kind.is_dir() && GLOB_VCS_EXCLUDES.contains(&name.to_string_lossy().as_ref()) {
                     continue;
                 }
-                if is_dir {
-                    let name = path.file_name().map(|name| name.to_string_lossy());
-                    if let Some(name) = name
-                        && GLOB_VCS_EXCLUDES.contains(&name.as_ref())
-                    {
-                        continue;
-                    }
-                    stack.push(path);
-                    continue;
+                if kind.is_dir() || kind.is_file() {
+                    stack.push((entry_path.join(name), kind));
                 }
-                stack.push(path);
             }
             continue;
         }
-        let Ok(relative) = entry_path.strip_prefix(ctx.policy.root()) else {
-            continue;
-        };
-        let display = crate::policy::display_of(relative);
+        let display = crate::policy::display_of(&entry_path);
         if let Some(include) = include
             && !include.is_match(&display)
         {
             continue;
         }
-        let bytes = match std::fs::read(&entry_path) {
+        let bytes = match workspace.read(&entry_path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::warn!("grep skipped {}: {error}", entry_path.display());

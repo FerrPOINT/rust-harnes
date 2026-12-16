@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DSH owner-scoped terminal results",
+  "$defs": {
+    "status": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "running" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "exitCode", "signal"],
+          "properties": {
+            "kind": { "const": "exited" },
+            "exitCode": { "type": ["integer", "null"] },
+            "signal": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "waitReason": {
+      "enum": ["stdin_read", "inferred_idle", "timeout", "session_exit"]
+    },
+    "signal": {
+      "enum": ["SIGINT", "SIGTERM", "SIGKILL", "SIGTSTP", "SIGHUP"]
+    },
+    "session": {
+      "type": "object",
+      "required": ["sessionId", "type", "pid", "status"],
+      "properties": {
+        "sessionId": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string" },
+        "pid": { "type": "integer", "minimum": 1 },
+        "status": { "$ref": "#/$defs/status" }
+      }
+    },
+    "open": {
+      "allOf": [
+        { "$ref": "#/$defs/session" },
+        { "required": ["motd"], "properties": { "motd": { "type": "string" } } }
+      ]
+    },
+    "send": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["viewport", "waitReason", "sessionStatus", "truncated"],
+      "properties": {
+        "viewport": { "type": "string" },
+        "waitReason": { "$ref": "#/$defs/waitReason" },
+        "sessionStatus": { "$ref": "#/$defs/status" },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "totalLines", "lineBegin", "lineEnd", "truncated"],
+      "properties": {
+        "text": { "type": "string" },
+        "totalLines": { "type": "integer", "minimum": 0 },
+        "lineBegin": { "type": "integer", "minimum": 0 },
+        "lineEnd": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "signalResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["delivered", "targetPgid"],
+      "properties": {
+        "delivered": { "const": true },
+        "targetPgid": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

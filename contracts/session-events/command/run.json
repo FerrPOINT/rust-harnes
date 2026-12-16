@@ -32,6 +32,10 @@
           "properties": {
             "kind": {
               "const": "user"
+            },
+            "definitionId": {
+              "type": "string",
+              "description": "Stable definition id when a native command runs under a different registered name."
             }
           },
           "required": [

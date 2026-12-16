@@ -104,10 +104,18 @@ pub struct TestRig {
 
 /// A rig with the given replay streams and an empty workspace directory.
 pub fn rig(streams: Vec<Vec<StreamChunk>>) -> TestRig {
+    rig_with_mode(streams, dsh_protocol::events::SandboxMode::DangerFullAccess)
+}
+
+/// A replay rig with explicit standing sandbox permissions.
+pub fn rig_with_mode(
+    streams: Vec<Vec<StreamChunk>>,
+    mode: dsh_protocol::events::SandboxMode,
+) -> TestRig {
     let scratch = tempfile::tempdir().expect("scratch dir");
     let workspace = scratch.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace dir");
-    rig_at(scratch, workspace, streams)
+    rig_at(scratch, workspace, streams, mode)
 }
 
 /// A rig over explicit scratch/workspace paths.
@@ -115,18 +123,14 @@ pub fn rig_at(
     scratch: tempfile::TempDir,
     workspace: PathBuf,
     streams: Vec<Vec<StreamChunk>>,
+    sandbox_mode: dsh_protocol::events::SandboxMode,
 ) -> TestRig {
     let cwd = workspace.to_string_lossy().replace('\\', "/");
     let sessions_dir = scratch.path().join("sessions");
-    let registry = ToolRegistry::new();
-    let composition = SdkComposition {
-        store: JsonlStore::new(&sessions_dir),
-        providers: HashMap::from([(
-            "deepseek-official".to_string(),
-            Arc::new(ReplayProvider::new(streams)) as Arc<dyn dsh_llm::provider::LlmProvider>,
-        )]),
-        registry: registry.clone(),
-    };
+    let composition = SdkComposition::new(JsonlStore::new(&sessions_dir))
+        .with_sandbox_mode(sandbox_mode)
+        .with_provider(Arc::new(ReplayProvider::new(streams)));
+    let registry = composition.registry.clone();
     TestRig {
         server: SdkServer::new(composition),
         registry,
@@ -167,6 +171,14 @@ impl TestClient {
     /// Connect a client to `server` (spawning its stdio serving loop); the
     /// returned join handle is the server task.
     pub fn connect(server: &SdkServer, answerer: ApprovalAnswerer) -> (Self, JoinHandle<()>) {
+        Self::connect_with_questions(server, answerer, None)
+    }
+
+    pub fn connect_with_questions(
+        server: &SdkServer,
+        answerer: ApprovalAnswerer,
+        questions: Option<ApprovalAnswerer>,
+    ) -> (Self, JoinHandle<()>) {
         let (client_io, server_io) = tokio::io::duplex(1 << 20);
         let (server_read, server_write) = tokio::io::split(server_io);
         let server_task = {
@@ -184,11 +196,17 @@ impl TestClient {
             Arc::new(move |method, params| {
                 let approval_requests = Arc::clone(&approval_requests);
                 let answerer = Arc::clone(&answerer);
+                let questions = questions.clone();
                 Box::pin(async move {
-                    assert_eq!(method, "approval/request");
                     let params = Value::Object(params);
-                    lock(&approval_requests).push(params.clone());
-                    Ok(answerer(&params))
+                    match method.as_str() {
+                        "approval/request" => {
+                            lock(&approval_requests).push(params.clone());
+                            Ok(answerer(&params))
+                        }
+                        "user-question/ask" => Ok(questions.expect("question host")(&params)),
+                        _ => panic!("unexpected callback {method}"),
+                    }
                 })
             })
         };
@@ -307,7 +325,7 @@ fn normalize_golden(lines: Vec<Value>) -> Vec<Value> {
                 .get(0)
                 .and_then(|block| block["text"].as_str())
                 .unwrap_or("");
-            // D1: the skill catalog requires the unported skills service.
+            // D1: this recording's catalog depends on the fixture installation.
             if text.starts_with("<system-reminder>\nA skill is a reusable") {
                 continue;
             }
@@ -439,8 +457,8 @@ fn compare(
     path: &str,
 ) -> Result<(), String> {
     if let Some(text) = expected.as_str() {
-        // D3: the ported tool registry is empty, so request/header carries no
-        // tools; the key is skipped whether present or absent in the actual.
+        // D3: the replay compares the recorded SDK behavior independently of
+        // the composed tool inventory.
         if text == "{{tools}}" {
             return Ok(());
         }

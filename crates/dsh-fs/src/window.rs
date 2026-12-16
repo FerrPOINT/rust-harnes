@@ -1,7 +1,7 @@
 //! Bounded, line-numbered read windows and the model-facing read envelope.
-//! Port of `packages/fs/tool-fs/src/read-render.ts` reduced to whole-file
-//! reads (the Rust port reads the file into memory; the TS streaming branch
-//! exists only to bound memory on size-unknown backends).
+//! Port of `packages/fs/tool-fs/src/read-render.ts`.
+
+use std::io::Read;
 
 use crate::error::FsError;
 
@@ -40,66 +40,139 @@ pub struct ReadWindow {
     pub max_bytes: usize,
 }
 
-/// Truncate one line to `max` characters with the TS overflow suffix.
-fn truncate_line(line: &str, max: usize) -> String {
-    let count = line.chars().count();
-    if count <= max {
-        return line.to_string();
-    }
-    let kept: String = line.chars().take(max).collect();
-    format!("{kept}... (line truncated to {max} chars)")
+struct LineScanner<'a> {
+    window: &'a ReadWindow,
+    result: WindowResult,
+    line: String,
+    line_chars: usize,
+    ends_with_cr: bool,
+    output_bytes: usize,
 }
 
-/// Build the bounded window of `text` (decoded UTF-8, may contain `\r\n`).
-///
-/// Lines split on `\n`; a trailing `\r` is stripped per line; a final line
-/// without a terminating `\n` still counts. An offset past EOF fails with the
-/// TS `FS_NOT_FOUND` offset diagnostic.
-pub fn build_window(
-    text: &str,
-    request: &ReadWindow,
-    display_path: &str,
-) -> Result<WindowResult, FsError> {
-    let mut lines = Vec::new();
-    let mut total_lines = 0_u64;
-    let mut output_bytes = 0_usize;
-    let mut truncated_by_bytes = false;
-    let mut remainder = text;
-    loop {
-        let (raw, has_next) = match remainder.find('\n') {
-            Some(index) => {
-                let line = &remainder[..index];
-                remainder = &remainder[index + 1..];
-                (line, true)
-            }
-            None => (remainder, false),
-        };
-        if !has_next && raw.is_empty() {
-            break;
-        }
-        total_lines += 1;
-        let wanted = !truncated_by_bytes
-            && total_lines >= request.offset
-            && (lines.len() as u64) < request.limit;
-        if wanted {
-            let stripped = raw.strip_suffix('\r').unwrap_or(raw);
-            let text = truncate_line(stripped, request.max_line_length);
-            let bytes = text.len() + usize::from(!lines.is_empty());
-            if output_bytes + bytes > request.max_bytes {
-                truncated_by_bytes = true;
+impl LineScanner<'_> {
+    fn wanted(&self) -> bool {
+        !self.result.truncated_by_bytes
+            && self.result.total_lines + 1 >= self.window.offset
+            && (self.result.lines.len() as u64) < self.window.limit
+    }
+
+    fn accept(&mut self, text: &str) {
+        for character in text.chars() {
+            if character == '\n' {
+                self.end_line();
             } else {
-                output_bytes += bytes;
-                lines.push(FileTextLine {
-                    number: total_lines,
-                    text,
+                self.line_chars += 1;
+                self.ends_with_cr = character == '\r';
+                if self.line_chars <= self.window.max_line_length && self.wanted() {
+                    self.line.push(character);
+                }
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        if self.wanted() {
+            let chars = self.line_chars - usize::from(self.ends_with_cr);
+            if self.ends_with_cr && self.line_chars <= self.window.max_line_length {
+                self.line.pop();
+            }
+            if chars > self.window.max_line_length {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    self.line,
+                    "... (line truncated to {} chars)",
+                    self.window.max_line_length
+                );
+            }
+            let bytes = self.line.len() + usize::from(!self.result.lines.is_empty());
+            if self.output_bytes + bytes > self.window.max_bytes {
+                self.result.truncated_by_bytes = true;
+                self.line.clear();
+            } else {
+                self.output_bytes += bytes;
+                self.result.lines.push(FileTextLine {
+                    number: self.result.total_lines + 1,
+                    text: std::mem::take(&mut self.line),
                 });
             }
         }
-        if !has_next {
+        self.result.total_lines += 1;
+        self.line_chars = 0;
+        self.ends_with_cr = false;
+    }
+}
+
+/// Build a bounded UTF-8 window without allocating the complete file or a
+/// complete unbounded line. Count and validate the rest of the input as well.
+pub fn read_window(
+    mut reader: impl Read,
+    request: &ReadWindow,
+    display_path: &str,
+) -> Result<WindowResult, FsError> {
+    const SAMPLE: u64 = 8192;
+    let io_error = |error| FsError::from_io(&error, "read", display_path);
+    let text_error = |reason| FsError::NotText {
+        verb: "read",
+        path: display_path.to_owned(),
+        reason,
+    };
+    let mut sample = Vec::new();
+    (&mut reader)
+        .take(SAMPLE)
+        .read_to_end(&mut sample)
+        .map_err(io_error)?;
+    if sample.contains(&0) {
+        return Err(text_error("binary file"));
+    }
+    let mut reader = std::io::Cursor::new(sample).chain(reader);
+    let mut scanner = LineScanner {
+        window: request,
+        result: WindowResult {
+            lines: Vec::new(),
+            total_lines: 0,
+            truncated_by_bytes: false,
+        },
+        line: String::new(),
+        line_chars: 0,
+        ends_with_cr: false,
+        output_bytes: 0,
+    };
+    let mut buffer = [0; 8192 + 3];
+    let mut carry = 0;
+    loop {
+        let length = match reader.read(&mut buffer[carry..]) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result.map_err(io_error)?,
+        };
+        if length == 0 {
+            if carry != 0 {
+                return Err(text_error("invalid UTF-8 text"));
+            }
             break;
         }
+        let filled = carry + length;
+        match std::str::from_utf8(&buffer[..filled]) {
+            Ok(text) => {
+                scanner.accept(text);
+                carry = 0;
+            }
+            Err(error) if error.error_len().is_none() => {
+                let valid = error.valid_up_to();
+                let text = std::str::from_utf8(&buffer[..valid])
+                    .map_err(|_| text_error("invalid UTF-8 text"))?;
+                scanner.accept(text);
+                buffer.copy_within(valid..filled, 0);
+                carry = filled - valid;
+            }
+            Err(_) => return Err(text_error("invalid UTF-8 text")),
+        }
     }
-    if !truncated_by_bytes
+    if scanner.line_chars > 0 {
+        scanner.end_line();
+    }
+    let result = scanner.result;
+    let total_lines = result.total_lines;
+    if !result.truncated_by_bytes
         && request.offset > total_lines
         && !(total_lines == 0 && request.offset == 1)
     {
@@ -109,11 +182,7 @@ pub fn build_window(
             total_lines,
         });
     }
-    Ok(WindowResult {
-        lines,
-        total_lines,
-        truncated_by_bytes,
-    })
+    Ok(result)
 }
 
 /// The outcome [`format_read_output`] renders (the TS `FileReadOutcome`).
@@ -184,6 +253,14 @@ pub fn format_read_output(display_path: &str, outcome: &FileReadOutcome) -> Stri
 mod tests {
     use super::*;
 
+    fn build_window(
+        text: &str,
+        request: &ReadWindow,
+        display_path: &str,
+    ) -> Result<WindowResult, FsError> {
+        read_window(text.as_bytes(), request, display_path)
+    }
+
     fn window(offset: u64, limit: u64) -> ReadWindow {
         ReadWindow {
             offset,
@@ -204,6 +281,27 @@ mod tests {
         assert_eq!(result.total_lines, 0);
         let result = build_window("no-newline", &window(1, 2000), "x").expect("window");
         assert_eq!(result.total_lines, 1);
+    }
+
+    #[test]
+    fn utf8_split_over_the_sample_boundary_and_long_lines_have_a_bounded_window() {
+        let text = format!("{}💬\r\nsecond\r\n", "a".repeat(8191));
+        let result = build_window(&text, &window(1, 2000), "attachment").expect("window");
+        assert_eq!(result.total_lines, 2);
+        assert_eq!(
+            result.lines[0].text,
+            format!("{}... (line truncated to 2000 chars)", "a".repeat(2000))
+        );
+        assert_eq!(result.lines[1].text, "second");
+        let invalid = "a".repeat(8192) + "\n";
+        let mut bytes = invalid.into_bytes();
+        bytes.extend([0xf0, 0x9f]);
+        assert_eq!(
+            read_window(&bytes[..], &window(1, 1), "attachment")
+                .expect_err("invalid late UTF-8")
+                .code(),
+            "FS_NOT_TEXT"
+        );
     }
 
     #[test]

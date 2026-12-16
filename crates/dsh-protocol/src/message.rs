@@ -46,7 +46,7 @@ pub enum ImageMediaType {
 }
 
 /// Pixel dimensions of an attachment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dimensions {
     /// Width in pixels.
@@ -56,7 +56,7 @@ pub struct Dimensions {
 }
 
 /// Reference to a stored image attachment (`imageAttachmentRef`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageAttachmentRef {
     /// Content-addressed attachment id.
@@ -78,7 +78,7 @@ pub struct ImageAttachmentRef {
 }
 
 /// Reference to a stored non-image file attachment (`fileAttachmentRef`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileAttachmentRef {
     /// Content-addressed attachment id.
@@ -343,6 +343,8 @@ pub enum MessageSource {
         /// Originating RPC id.
         rpc_id: Option<String>,
     },
+    /// User prompt accepted through the Fleet run protocol.
+    FleetUser(Box<crate::fleet::FleetRunIdentity>),
     /// Produced by a model (`model`).
     Model {
         /// Provider id.
@@ -379,6 +381,8 @@ enum MessageSourceRepr {
         client_time_zone: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rpc_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fleet_run: Option<Box<crate::fleet::FleetRunIdentity>>,
     },
     #[serde(rename = "model")]
     Model {
@@ -408,9 +412,13 @@ impl From<MessageSourceRepr> for MessageSource {
             MessageSourceRepr::User {
                 client_time_zone,
                 rpc_id,
-            } => Self::User {
-                client_time_zone,
-                rpc_id,
+                fleet_run,
+            } => match fleet_run {
+                Some(identity) => Self::FleetUser(identity),
+                None => Self::User {
+                    client_time_zone,
+                    rpc_id,
+                },
             },
             MessageSourceRepr::Model {
                 provider,
@@ -444,6 +452,12 @@ impl From<MessageSource> for MessageSourceRepr {
             } => Self::User {
                 client_time_zone,
                 rpc_id,
+                fleet_run: None,
+            },
+            MessageSource::FleetUser(identity) => Self::User {
+                client_time_zone: None,
+                rpc_id: None,
+                fleet_run: Some(identity),
             },
             MessageSource::Model {
                 provider,
@@ -586,6 +600,30 @@ pub enum Message {
     Assistant(AssistantMessage),
     /// Tool result message.
     Tool(ToolResultMessage),
+}
+
+impl Message {
+    /// Ordered content for every conversation role.
+    pub fn content(&self) -> &[ContentBlock] {
+        match self {
+            Self::System(message) => &message.content,
+            Self::Developer(message) => &message.content,
+            Self::User(message) => &message.content,
+            Self::Assistant(message) => &message.content,
+            Self::Tool(message) => &message.content,
+        }
+    }
+
+    /// Mutable content for deriving a provider request from a journaled message.
+    pub fn content_mut(&mut self) -> &mut Vec<ContentBlock> {
+        match self {
+            Self::System(message) => &mut message.content,
+            Self::Developer(message) => &mut message.content,
+            Self::User(message) => &mut message.content,
+            Self::Assistant(message) => &mut message.content,
+            Self::Tool(message) => &mut message.content,
+        }
+    }
 }
 
 /// Token accounting of one LLM call (`tokenUsage`). Counts are disjoint:

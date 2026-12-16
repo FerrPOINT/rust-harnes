@@ -6,6 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Session namespace reserved for durable Fleet runs.
+pub const FLEET_RUN_PREFIX: &str = "fleet-run-";
+
 /// Defines a string-branded id newtype with transparent serde representation.
 macro_rules! branded_id {
     ($(#[$meta:meta])* $name:ident) => {

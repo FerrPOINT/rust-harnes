@@ -6,7 +6,7 @@
 //! [`expand_assistant_stream`] exactly as the golden-session gate expands
 //! persisted `data.stream` payloads.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -71,6 +71,7 @@ pub struct ReplayProvider {
     info: LlmProviderInfo,
     retry_policy: ResolvedRetryPolicy,
     streams: Mutex<VecDeque<Vec<StreamChunk>>>,
+    context_windows: BTreeMap<String, i64>,
 }
 
 impl ReplayProvider {
@@ -95,6 +96,7 @@ impl ReplayProvider {
             },
             retry_policy,
             streams: Mutex::new(streams.into()),
+            context_windows: BTreeMap::new(),
         }
     }
 }
@@ -122,7 +124,7 @@ impl LlmProvider for ReplayProvider {
                 reasoning_effort: None,
                 max_tokens: None,
             },
-            None,
+            self.context_windows.get(&config.model).copied(),
         ))
     }
 
@@ -162,7 +164,8 @@ impl LlmProvider for ReplayProvider {
     }
 }
 
-/// Load a replay script (`{"streams": [[record, ...], ...]}`) into a provider.
+/// Load a replay script into a provider. `contextWindows` optionally records
+/// positive token capacities by model id for compaction and route changes.
 pub fn load_replay_script(path: &Path) -> Result<ReplayProvider, ReplayError> {
     let raw = std::fs::read_to_string(path).map_err(|source| ReplayError::Io {
         path: path.to_path_buf(),
@@ -195,5 +198,23 @@ pub fn load_replay_script(path: &Path) -> Result<ReplayProvider, ReplayError> {
         })?;
         streams.push(timed.into_iter().map(|timed| timed.chunk).collect());
     }
-    Ok(ReplayProvider::new(streams))
+    let mut provider = ReplayProvider::new(streams);
+    if let Some(windows) = value.get("contextWindows") {
+        provider.context_windows =
+            serde_json::from_value(windows.clone()).map_err(|error| ReplayError::Shape {
+                path: script_path.clone(),
+                detail: format!("contextWindows: {error}"),
+            })?;
+        if provider
+            .context_windows
+            .iter()
+            .any(|(model, &window)| model.is_empty() || window <= 0)
+        {
+            return Err(ReplayError::Shape {
+                path: script_path,
+                detail: "contextWindows requires nonempty model ids and positive capacities".into(),
+            });
+        }
+    }
+    Ok(provider)
 }

@@ -15,7 +15,7 @@ static RETRY_AFTER_NUMERIC: LazyLock<Regex> =
 
 /// Compiles a static classifier pattern; a compile failure is a build-time
 /// invariant violation and fails loud at first use.
-fn compile_regex(pattern: &str) -> Regex {
+pub(super) fn compile_regex(pattern: &str) -> Regex {
     match Regex::new(pattern) {
         Ok(regex) => regex,
         Err(error) => panic!("static classifier regex must compile: {error}"),

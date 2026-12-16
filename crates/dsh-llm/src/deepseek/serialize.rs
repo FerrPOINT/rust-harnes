@@ -2,8 +2,8 @@
 //! using the configured route capability
 //! (`packages/llm/llm-deepseek/src/serialize.ts`).
 //!
-//! Image content is a deferred capability of this port: image and file blocks
-//! fail loud with `UNSUPPORTED_CONTENT` instead of uploading bytes.
+//! Prepared image bytes enter vision messages; already offloaded occurrences
+//! render a stable text reference.
 
 use serde_json::{Map, Value};
 
@@ -11,6 +11,7 @@ use dsh_protocol::llm::{LlmCallConfig, ToolSchema};
 use dsh_protocol::message::{AssistantMessage, ContentBlock, Message};
 
 use crate::deepseek::config::{DeepSeekOptions, SystemPromptUpdate, ThinkingPolicy};
+use crate::deepseek::images::{PreparedImages, supports_images};
 use crate::deepseek::replay::{content_type_tag, read_replay};
 use crate::deepseek::wire::{
     WireBlock, WireEffort, WireMessage, WireOutputConfig, WireRequest, WireRole, WireThinking,
@@ -79,7 +80,11 @@ fn assistant(message: &AssistantMessage, model: &str) -> Result<Vec<WireBlock>, 
 
 /// Serializes user/tool-result content: text passes, reasoning and tool-call
 /// blocks are omitted, everything else is unrepresentable.
-fn input(blocks: &[ContentBlock]) -> Result<Vec<WireBlock>, LlmError> {
+fn input(
+    blocks: &[ContentBlock],
+    images: &PreparedImages,
+    vision: bool,
+) -> Result<Vec<WireBlock>, LlmError> {
     let mut out = Vec::new();
     for block in blocks {
         match block {
@@ -89,6 +94,38 @@ fn input(blocks: &[ContentBlock]) -> Result<Vec<WireBlock>, LlmError> {
                 }
             }
             ContentBlock::Reasoning { .. } | ContentBlock::ToolCall { .. } => {}
+            ContentBlock::Image { attachment, .. } if !vision => {
+                let id = attachment.attachment_id.as_str();
+                let short: String = id
+                    .strip_prefix("sha256:")
+                    .unwrap_or(id)
+                    .chars()
+                    .take(8)
+                    .collect();
+                out.push(WireBlock::Text {
+                    text: format!("[image omitted because this model accepts text only; attachment sha256:{short}]"),
+                });
+            }
+            ContentBlock::Image {
+                attachment,
+                offloaded: Some(true),
+            } => {
+                let id = &attachment.attachment_id;
+                let identity = match &attachment.name {
+                    Some(name) => format!("{} ({id})", serde_json::Value::String(name.clone())),
+                    None => id.to_string(),
+                };
+                out.push(WireBlock::Text {
+                    text: format!("[image omitted to fit request image limits; {identity}. No local normalized image path is available; ask the user to attach it again if needed.]"),
+                });
+            }
+            ContentBlock::Image { attachment, .. } => {
+                let source = images
+                    .get(attachment)
+                    .ok_or_else(|| unsupported("user/tool-result content image"))?
+                    .clone();
+                out.push(WireBlock::Image { source });
+            }
             other => {
                 return Err(unsupported(format!(
                     "user/tool-result content {}",
@@ -143,10 +180,12 @@ pub fn serialize(
     config: &LlmCallConfig,
     options: &DeepSeekOptions,
     request: &LlmRequest,
+    images: &PreparedImages,
 ) -> Result<WireRequest, LlmError> {
     let model = options.models.iter().find(|entry| entry.id == config.model);
     let in_history =
         model.and_then(|entry| entry.system_prompt_update) == Some(SystemPromptUpdate::InHistory);
+    let vision = supports_images(options, &config.model);
 
     let mut messages: Vec<WireMessage> = Vec::new();
     let mut history_system: Option<String> = None;
@@ -242,11 +281,11 @@ pub fn serialize(
                 WireRole::User,
                 vec![WireBlock::ToolResult {
                     tool_use_id: tool.tool_call_id.as_str().to_string(),
-                    content: input(&tool.content)?,
+                    content: input(&tool.content, images, vision)?,
                     is_error: tool.is_error,
                 }],
             ),
-            Message::User(user) => (WireRole::User, input(&user.content)?),
+            Message::User(user) => (WireRole::User, input(&user.content, images, vision)?),
             Message::System(_) | Message::Developer(_) => continue, // handled above
         };
         if matches!(message, Message::User(_) | Message::Assistant(_)) && content.is_empty() {

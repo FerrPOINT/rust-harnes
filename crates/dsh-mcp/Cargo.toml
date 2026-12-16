@@ -5,16 +5,25 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-attachment.workspace = true
+dsh-config.workspace = true
 dsh-protocol.workspace = true
 dsh-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+uuid.workspace = true
+url = "2"
 async-trait.workspace = true
 tracing.workspace = true
 reqwest.workspace = true
 sha2 = "0.10"
+axum = "0.8"
+base64 = "0.22"
+getrandom = "0.4"
+jsonschema.workspace = true
+subtle = "2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -10,18 +10,20 @@
 //!   command uses `node`; the replay substitutes a bash-builtin command
 //!   producing the identical 2022-byte output (the container has no node).
 //!
-//! Pinned as open gates instead (see the crate README):
-//! - `bash-startup-timeout`: the golden envelope is a job promotion
-//!   (`[still running after 1ms; moved to background job ...]`), which needs
-//!   the unported `dsh-jobs` registry. The foreground-only timeout semantics
-//!   are covered by `behavior.rs`.
+//! Job promotion uses the live CLI agent in `dsh-cli/tests/e2e.rs`.
+//! The standalone pipeline's timeout is covered by `behavior.rs`.
+//!
+//! Pinned as open gates (see the crate README):
 //! - `bash-same-mode-empty-justification`, `bash-weaker-mode`: both record a
 //!   sandboxed composition; sandbox modes and escalation are track T3.8.
+
+#![cfg(not(windows))]
 
 mod common;
 
 use std::path::{Path, PathBuf};
 
+use dsh_protocol::events::SandboxMode;
 use dsh_protocol::ids::ToolCallId;
 use dsh_shell::{ShellTools, ShellToolsConfig};
 use dsh_tools::{ToolExecutionInput, ToolExecutionResult, ToolPipeline, ToolRegistry};
@@ -43,7 +45,15 @@ impl Rig {
         let workspace = tempfile::tempdir().expect("workspace tempdir");
         let registry = ToolRegistry::new();
         let tools = ShellTools::with_config(workspace.path(), config).expect("shell tools");
-        let registrations = tools.register(&registry, None).expect("registrations");
+        let registrations = tools
+            .register(
+                &registry,
+                None,
+                workspace.path(),
+                SandboxMode::DangerFullAccess,
+                None,
+            )
+            .expect("registrations");
         Self {
             workspace,
             registry,

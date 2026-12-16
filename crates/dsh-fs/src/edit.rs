@@ -108,8 +108,12 @@ fn format_edit_output(display_path: &str, replace_all: bool) -> String {
 
 /// Decode the file and split content from its line-ending style; matching
 /// runs on the LF-normalized content (the TS `editText` rule).
-fn read_edit_basis(target: &crate::policy::ResolvedTarget) -> Result<(String, bool), FsError> {
-    let bytes = std::fs::read(&target.absolute)
+fn read_edit_basis(
+    dir: &cap_std::fs::Dir,
+    target: &crate::policy::ResolvedTarget,
+) -> Result<(String, bool), FsError> {
+    let bytes = dir
+        .read(&target.relative)
         .map_err(|error| FsError::from_io(&error, "edit", &target.display))?;
     let text = String::from_utf8(bytes).map_err(|_| FsError::NotText {
         verb: "edit",
@@ -178,7 +182,9 @@ impl Tool for EditTool {
         )?;
         let input = parse_edit_args(args)?;
         let target = self.ctx.policy.resolve(&input.file_path)?;
-        let metadata = std::fs::metadata(&target.absolute)
+        let dir = &self.ctx.policy.dir;
+        let metadata = dir
+            .metadata(&target.relative)
             .map_err(|error| FsError::from_io(&error, "edit", &target.display))?;
         if !metadata.is_file() {
             return Err(FsError::NotRegularFile {
@@ -187,7 +193,7 @@ impl Tool for EditTool {
             }
             .into());
         }
-        let (before, crlf) = read_edit_basis(&target)?;
+        let (before, crlf) = read_edit_basis(dir, &target)?;
         let matches = count_matches(&before, &input.old_string);
         if matches == 0 {
             return Err(FsError::EditNotFound {
@@ -208,7 +214,7 @@ impl Tool for EditTool {
         } else {
             after.clone()
         };
-        std::fs::write(&target.absolute, &stored)
+        dir.write(&target.relative, &stored)
             .map_err(|error| FsError::from_io(&error, "edit", &target.display))?;
         Ok(json!({
             "path": target.display,

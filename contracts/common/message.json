@@ -286,6 +286,42 @@
         }
       ]
     },
+    "fleetRunIdentity": {
+      "description": "Original run identity recorded in the native Fleet admission prompt.",
+      "type": "object",
+      "properties": {
+        "sessionId": {"type": "string"},
+        "deploymentId": {"type": "string"},
+        "revision": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "requestHash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "taskScope": {
+          "type": "object",
+          "properties": {
+            "workflow": {"type": "string"},
+            "tracker": {
+              "type": "object",
+              "properties": {
+                "task_id": {"type": "string"},
+                "project_id": {"type": "string"},
+                "tracker_instance_id": {"type": "string"},
+                "agent_id": {"type": "string"},
+                "assignment_id": {"type": "string"},
+                "execution_id": {"type": "string"},
+                "machine_subject": {"type": "string"},
+                "assignment_version": {"type": "integer", "minimum": 1},
+                "forge_session_id": {"type": "string"}
+              },
+              "required": ["task_id", "project_id", "tracker_instance_id", "agent_id", "assignment_id", "execution_id", "machine_subject", "assignment_version"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["workflow", "tracker"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["sessionId", "deploymentId", "revision", "requestHash"],
+      "additionalProperties": false
+    },
     "messageSource": {
       "description": "MessageSource (packages/llm/llm/src/message.ts:135 MessageSourceMap). Merge-extensible: 30+ plugin kinds exist in-repo (goal, tool-registry, runtime-context, team-message, ...). Unknown kinds must be preserved; the open variant at the end admits them.",
       "anyOf": [
@@ -302,6 +338,9 @@
             "rpcId": {
               "type": "string",
               "description": "Originating RPC request id when submitted over the SDK."
+            },
+            "fleetRun": {
+              "$ref": "#/$defs/fleetRunIdentity"
             }
           },
           "required": [

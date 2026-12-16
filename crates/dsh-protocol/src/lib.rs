@@ -11,6 +11,8 @@
 //!   pre-v4 logs.
 //! - [`message`]: conversation message vocabulary (`contracts/common/message.json`).
 //! - [`llm`]: LLM call/stream vocabulary (`contracts/common/llm.json`).
+//! - [`deepseek_log`]: canonical journal contribution to DeepSeek model calls.
+//! - [`ssh`]: private framed RPC for the native SSH helper.
 //! - [`user_questions`]: AskUserQuestion vocabulary
 //!   (`contracts/common/user-questions.json`).
 //! - [`jsonrpc`]: JSON-RPC 2.0 envelopes and method params/results
@@ -25,17 +27,24 @@
 //!
 //! [`parse_session_record`]: session::parse_session_record
 
+pub mod command;
 mod const_str;
+pub mod deepseek_log;
 pub mod events;
+pub mod fleet;
 pub mod ids;
 pub mod jsonrpc;
 pub mod llm;
+pub mod lsp;
 pub mod message;
+pub mod ptc;
 pub mod session;
+pub mod ssh;
+pub mod terminal;
 pub mod user_questions;
 
 pub use events::{SessionEvent, SessionEventKind, SurfaceOp};
 pub use session::{
-    PluginRecord, SESSION_FORMAT_VERSION, SessionHeader, SessionRecord, SessionRecordError,
+    ExtensionRecord, SESSION_FORMAT_VERSION, SessionHeader, SessionRecord, SessionRecordError,
     parse_session_record,
 };

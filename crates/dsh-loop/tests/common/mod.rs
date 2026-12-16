@@ -547,7 +547,9 @@ pub async fn run_scenario(scenario: &str) -> ScenarioRun {
         .create(&header, CreateOptions::default())
         .await
         .expect("create session");
-    let session = LoopSession::from_handle(handle, Arc::new(|| 0));
+    let session = LoopSession::from_handle(handle, Arc::new(|| 0), None)
+        .await
+        .expect("open loop session");
 
     session
         .append(
@@ -675,6 +677,12 @@ pub fn assert_golden(scenario: &str, run: &ScenarioRun) {
         run.lines.len(),
     );
     for (index, (expected, actual)) in golden.iter().zip(run.lines.iter()).enumerate() {
+        assert_eq!(
+            expected["type"],
+            actual["type"],
+            "{scenario}: event type at line {}, actual {actual}",
+            index + 1,
+        );
         let mut actual = actual.clone();
         if let Some(object) = actual.as_object_mut() {
             object.remove("seq");

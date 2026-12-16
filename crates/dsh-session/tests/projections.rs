@@ -58,7 +58,7 @@ fn fixture_events(path: &std::path::Path) -> Vec<SessionEvent> {
         .iter()
         .filter_map(|record| match record {
             SessionRecord::Event(event) => Some((**event).clone()),
-            SessionRecord::Plugin(_) | SessionRecord::Header(_) => None,
+            SessionRecord::Extension(_) | SessionRecord::Header(_) => None,
         })
         .collect()
 }

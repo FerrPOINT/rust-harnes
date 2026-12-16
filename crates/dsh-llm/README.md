@@ -56,16 +56,20 @@ provider-owned retry-политика, сборка потока в сообще
   `turn_usage` (`derive_turn_token_usage`: точный fold durable lifecycle-событий
   попыток; недоказуемость → `None`).
 
-## Ключевое решение: Messages, а не OpenAI chat-completions
+## Anthropic Messages для официального DeepSeek
 
-Формулировка T1.3 в PLAN.md называет «OpenAI-совместимый chat-completions».
-Фактический TS-провайдер `packages/llm/llm-deepseek` работает по протоколу
-**Anthropic Messages** поверх SSE: `POST {api_root}/messages` с заголовками
+Профиль `deepseek-official` использует протокол **Anthropic Messages** поверх
+SSE. Адаптер отправляет `POST {api_root}/messages` с заголовками
 `anthropic-version: 2023-06-01`, `x-api-key`, `accept: text/event-stream`, и
-событиями `message_start`/`content_block_*`/`message_delta`/`message_stop`
-(base по умолчанию `https://api.deepseek.com/anthropic`). Карточка устарела;
-порт следует фактическому провайдеру, который является источником истины
-(`llm-deepseek/src/{config,serialize,sse,translate,transport,replay}.ts`).
+читает события `message_start`/`content_block_*`/`message_delta`/`message_stop`.
+Базовый адрес по умолчанию `https://api.deepseek.com/anthropic`. Контракт порта
+определяет TS-провайдер `packages/llm/llm-deepseek`.
+
+В запросах с живой сессией адаптер передаёт подготовленный диапазон
+в поле `dsh_session_log`. При HTTP 2xx он сохраняет квитанцию в журнале
+через владельца сессии и затем читает SSE. При отказе провайдера диапазон
+остаётся доступен для следующего запроса.
+[Контракт поля](../../contracts/common/deepseek-session-log.json).
 
 ## Осознанные решения
 
@@ -93,11 +97,35 @@ provider-owned retry-политика, сборка потока в сообще
 - Новые зависимости: `regex` (классификаторы ошибок), `tokio-util`
   (`CancellationToken`) — обе MIT/Apache-2.0.
 
+## Изображения в Messages
+
+Адаптер читает сохранённые объекты, готовит размеры для маршрута и
+проверяет бюджет изображений. Vision-модель получает ссылки `file_id`.
+Rust загружает подготовленные изображения через
+[DeepSeek Files API](https://api-docs.deepseek.com/guides/files_api/#anthropic-compatible-files-api).
+Повторные запросы и перезапуски переиспользуют идентификаторы из
+`deepseek-uploads.sqlite` в корне хранилища вложений. Записи привязаны к
+хэшу изображения, адресу API и хэшу учётных данных. При отклонении
+устаревшего идентификатора адаптер удаляет соответствие и один раз
+повторяет запрос с обновлённым идентификатором.
+
+Если Files API не смог подготовить одно из изображений, весь запрос
+передаётся в inline base64 с отдельным бюджетом. Ошибка
+`IMAGE_OFFLOAD_REQUIRED` сообщает драйверу, сколько старых вхождений
+нужно вынести. Драйвер записывает вынос в журнал перед повтором.
+Секция `[provider.images]` задаёт лимиты и шаги выноса отдельно для
+исходных и base64-байтов, а также для числа вхождений. При повторном
+использовании одного объекта каждое вхождение учитывается в бюджете.
+Шаг выноса должен быть положительным и помещаться в соответствующий лимит.
+При исчерпании квоты хранилища Rust освобождает одну пачку старых
+загрузок из индекса текущего профиля и учётных данных. Индекс
+восстанавливается повторной загрузкой из исходных объектов.
+
 ## Не входит (deferred)
 
-- Image/Files-API pipeline: блоки Image/File громко падают
-  `UNSUPPORTED_CONTENT` (wire-модель `image` сохранена для полноты протокола).
-- Model listing/discovery, account/OAuth, api-extensions (request extensions).
+- Переопределения размера и оценки токенов одного изображения на уровне
+  модели внутри каталога провайдера.
+- Model listing/discovery, account/OAuth и общая регистрация расширений запросов.
 - Cordis plugin surface (`LlmRuntime` registry, событийная запись llm-retry):
   consumers держат инстанс провайдера per route.
 
@@ -105,6 +133,15 @@ provider-owned retry-политика, сборка потока в сообще
 
 Live e2e против реального DeepSeek API не выполнен: в среде задачи нет ключа.
 Сетевой приёмочный прогон остаётся открытым gate на интеграционной вехе.
+
+## Chat Completions для Fleet
+
+Прямой маршрут, установленный Fleet, отправляет текст и описания инструментов
+через HTTPS Chat Completions и читает SSE. Адаптер восстанавливает раздельные
+вызовы функций из фрагментов потока, передаёт счётчики токенов и сохраняет
+`reasoning_content` для следующих запросов того же маршрута и модели.
+Fleet задаёт маршрут, модель и источник ключа описанием поколения.
+[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/).
 
 ## Проверка
 
@@ -114,7 +151,7 @@ cargo clippy -p dsh-llm --all-targets -- -D warnings
 cargo test -p dsh-llm
 ```
 
-Все тесты без сети:
+Тесты применяют записанные потоки и локальный тестовый HTTP-сервер:
 
 - `tests/sse_translate.rs` — фрейминг SSE (CRLF/LF/lone CR, BOM, comments,
   byte-split), `decode_frame`, транслятор (text turn, reasoning+tool_call с
@@ -130,6 +167,9 @@ cargo test -p dsh-llm
 - `tests/config.rs` — resolve (base_url, thinking/effort, числовые границы,
   каталог, retry-путь, empty key), `messages_api_root`, классификация
   `provider_error` (матрица кодов), `retry_after_ms`, `provider_request_id`.
+- `../dsh-cli/tests/e2e.rs` — multipart, Files beta, повторное использование
+  после перезапуска, смена учётных данных, истечение срока, квота и
+  inline-представление всего запроса при недоступности Files.
 - `tests/provider.rs` — материализация defaults, отклонение effort/route,
   owner-привязка prepared call, `MISSING_CREDENTIAL`.
 - `tests/serialize.rs` — wire-форма, system updates, developer tool-changes,

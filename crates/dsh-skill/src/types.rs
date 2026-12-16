@@ -241,7 +241,7 @@ pub struct SkillLookupOptions {
 
 /// One catalog observation plus whether discovery completed
 /// (`SkillCatalogSnapshot`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillCatalogSnapshot {
     /// Sorted invocation-neutral summaries collected in this observation.
     pub skills: Vec<SkillSummary>,

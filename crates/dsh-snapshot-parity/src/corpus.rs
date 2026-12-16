@@ -15,8 +15,7 @@ pub const SNAPSHOTS_ROOT_ENV: &str = "DSH_SNAPSHOTS_ROOT";
 /// The fixed SDK session id the TS driver uses (`sdk.snapshot.ts`).
 pub const ROOT_SESSION_ID: &str = "fixture-root-session";
 
-/// The client time zone every prompt records (the TS driver passes UTC).
-pub const PROMPT_TIME_ZONE: &str = "UTC";
+const TS_DRIVER_TIME_ZONE: &str = "UTC";
 
 /// One phase-2 scenario: replay input, oracle, and comparison rules.
 pub struct ScenarioSpec {
@@ -28,6 +27,10 @@ pub struct ScenarioSpec {
     pub oracle: &'static str,
     /// The expected final assistant text of the last run.
     pub expected_final_response: &'static str,
+    /// Caller zone supplied by the snapshot driver independently of the recording.
+    pub driver_time_zone: Option<&'static str>,
+    /// Replay user commands recorded outside a turn.
+    pub replay_standalone_commands: bool,
     /// The deviation-aware comparison rules.
     pub comparison: Comparison,
 }
@@ -40,6 +43,8 @@ pub fn phase2_corpus() -> Vec<ScenarioSpec> {
             replay_input: "session.v2.jsonl",
             oracle: "writer.expected.jsonl",
             expected_final_response: "TWO",
+            driver_time_zone: Some(TS_DRIVER_TIME_ZONE),
+            replay_standalone_commands: false,
             comparison: Comparison::default(),
         },
         ScenarioSpec {
@@ -47,8 +52,10 @@ pub fn phase2_corpus() -> Vec<ScenarioSpec> {
             replay_input: "session.v4.jsonl",
             oracle: "session.v4.jsonl",
             expected_final_response: "SDK snapshot OK",
+            driver_time_zone: Some(TS_DRIVER_TIME_ZONE),
+            replay_standalone_commands: false,
             comparison: Comparison {
-                setup_records_differ: true,
+                approval_policy_differs: true,
                 oracle_turn_offset: 1,
                 runtime_context_kind_only: true,
                 drops: crate::compare::OracleDrops {
@@ -65,6 +72,8 @@ pub fn phase2_corpus() -> Vec<ScenarioSpec> {
             replay_input: "session.v4.jsonl",
             oracle: "session.v4.jsonl",
             expected_final_response: "TITLE_DONE",
+            driver_time_zone: Some(TS_DRIVER_TIME_ZONE),
+            replay_standalone_commands: false,
             comparison: Comparison {
                 drops: crate::compare::OracleDrops {
                     provider_title: true,

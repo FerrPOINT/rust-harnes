@@ -27,6 +27,8 @@ agent loop (T1.5).
   hooks. Ошибки композиции громкие: `DuplicateName` (глобальный вариант
   сообщения подсказывает per-agent scope), `InvalidToolComposition` с
   описаниями конфликтующих определений, цикл включений, резерв `run_code`.
+  `replace_local_tools` атомарно заменяет выбранные инструменты одного
+  владельца в указанной области. Дочерние области этот набор не наследуют.
 - `step` — `ToolStep` (`step.ts`): freeze-снимок declarations шага модели;
   `declares` — identity-проверка (тот же `Arc`), поэтому замена/удаление
   инструмента между шагами даёт `UNKNOWN_TOOL`, а повторные вызовы того же
@@ -59,11 +61,11 @@ agent loop (T1.5).
 
 ## Осознанные решения
 
-- **PTC не перенесён.** Сохранён только резерв имени `run_code`: PTC root,
-  program bindings, `reject()` (program-binding refusal с callable-list),
-  поля ввода `parent`/`schema`/`environment` и `resolveCallEnvironment`
-  отложены до появления PTC root. Поэтому в сообщении unknown tool
-  callable-лист не печатается.
+- **PTC.** Шаг с программной поверхностью объявляет `run_code`. Вызовы
+  из программы разрешаются по захваченным на этом шаге инструментам и
+  повторно проверяются по текущему реестру. Они проходят через ту же
+  политику исполнения, что обычные вызовы. Профиль владеет средой языка
+  и событиями вложенных вызовов.
 - **Batch/параллелизм — T1.5.** `batch.ts` и `DEFAULT_MAX_PARALLEL_TOOL_CALLS`
   принадлежат agent loop; pipeline уже выставляет staged
   prepare/dispatch/complete, а `is_concurrency_safe` — в трейте.

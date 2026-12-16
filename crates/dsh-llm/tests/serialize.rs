@@ -3,7 +3,7 @@
 use dsh_llm::DeepSeekConfig;
 use dsh_llm::deepseek::{
     DeepSeekOptions, ReplayBlock, WireBlock, WireEffort, WireRole, WireThinkingType, WireTool,
-    replay_state, serialize,
+    replay_state, serialize as serialize_request,
 };
 use dsh_llm::error::codes;
 use dsh_llm::provider::LlmRequest;
@@ -136,6 +136,14 @@ fn serialize_basic(
         &options(),
         &request(messages),
     )
+}
+
+fn serialize(
+    config: &LlmCallConfig,
+    options: &DeepSeekOptions,
+    request: &LlmRequest,
+) -> Result<dsh_llm::deepseek::WireRequest, dsh_llm::LlmError> {
+    serialize_request(config, options, request, &Default::default())
 }
 
 #[test]
@@ -444,6 +452,36 @@ fn unrepresentable_blocks_fail_loud() {
     assert_eq!(
         error.message(),
         "DeepSeek Messages cannot represent user/tool-result content image"
+    );
+}
+
+#[test]
+fn recorded_offloaded_images_render_as_text_in_user_and_tool_inputs() {
+    let image = ContentBlock::Image {
+        attachment: dsh_protocol::message::ImageAttachmentRef {
+            attachment_id: dsh_protocol::ids::AttachmentId::new("sha256:example"),
+            media_type: ImageMediaType::Png,
+            bytes: 42,
+            width: 1,
+            height: 1,
+            name: Some("example.png".to_owned()),
+            original_dimensions: None,
+        },
+        offloaded: Some(true),
+    };
+    let wire = serialize_basic(vec![
+        user_message("u", vec![image.clone()]),
+        assistant_message("a", vec![tool_call("call", "read", "{}")], None),
+        tool_result("t", "call", vec![image]),
+    ])
+    .expect("offloaded references serialize without bytes");
+    let placeholder = "[image omitted to fit request image limits; \"example.png\" (sha256:example). No local normalized image path is available; ask the user to attach it again if needed.]";
+    assert!(
+        matches!(wire.messages[0].content.as_slice(), [WireBlock::Text { text }] if text == placeholder)
+    );
+    assert!(
+        matches!(wire.messages[2].content.as_slice(), [WireBlock::ToolResult { content, .. }]
+        if matches!(content.as_slice(), [WireBlock::Text { text }] if text == placeholder))
     );
 }
 

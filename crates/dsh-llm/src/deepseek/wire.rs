@@ -5,10 +5,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-/// Image source of a [`WireBlock::Image`]. The base64 form is modelled for
-/// protocol completeness; the current serializer never produces image blocks
-/// (image input is a deferred capability and fails loud with
-/// `UNSUPPORTED_CONTENT`).
+/// Image source of a [`WireBlock::Image`] in Messages.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type")]
 pub enum WireImageSource {

@@ -19,8 +19,8 @@
 //! Deliberately not ported (see the crate README): the Cordis plugin
 //! mechanics and scope layers, the catalog cache and `skills/change` event,
 //! the file watchers and host-mutation invalidation, non-local environment
-//! roots, the `agent/pre-step` catalog/invocation listeners (the loop's
-//! wiring gate), and `presentCall` UI projections.
+//! roots, and `presentCall` UI projections. The CLI and SDK composition
+//! publishes the catalog and user invocations in the loop's journal.
 
 mod catalog;
 mod error;

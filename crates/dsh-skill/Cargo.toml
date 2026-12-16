@@ -5,6 +5,7 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-fs.workspace = true
 dsh-protocol.workspace = true
 dsh-tools.workspace = true
 serde.workspace = true

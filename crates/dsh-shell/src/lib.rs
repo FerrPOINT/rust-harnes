@@ -1,4 +1,4 @@
-//! dsh-shell — the `bash` tool for the Rust harness core.
+//! Native Bash and PowerShell tools for the Rust harness core.
 //!
 //! Rust port of the model-facing bash tool and its local executor:
 //! `@deepseek-ai/dsh-tool-bash` (`packages/shell/tool-bash`) for the tool
@@ -21,16 +21,17 @@
 //! runs through the guarded `ToolPipeline`, so durable `tool/call` →
 //! `tool/result` events stay pipeline-owned (model-visible ⟺ logged).
 //!
-//! Deliberately not ported (see the crate README): the Cordis plugin
-//! mechanics, sandbox modes and escalation (`sandbox_permissions` /
-//! `justification` are rejected as unadvertised — track T3.8), background
-//! jobs and timeout promotion (the `dsh-jobs` registry is not ported), remote
-//! execution environments, the managed `DSH_*` environment snapshot and the
-//! credential scrub, and the SIGTERM→SIGKILL kill escalation (this port
-//! SIGKILLs the shell on timeout).
+//! CLI and SDK bind the shell to the committed working directory and sandbox
+//! mode for each step. Confined Linux commands use the workspace Bubblewrap policy.
+//! The SDK can authorize one widened command through
+//! `sandbox_permissions` / `justification`. That command runs in a separate
+//! shell. Explicit background commands use the same sandbox binding with a
+//! separate shell and record their lifecycle in the owning agent's session.
 
 mod config;
 mod error;
+mod jobs;
+pub mod persistent;
 mod render;
 mod request;
 mod retention;
@@ -44,13 +45,21 @@ pub use config::{
 pub use error::{ShellError, args_error};
 pub use render::{CollectedOutput, render_result};
 pub use request::{ShellExecRequest, ShellExecSpec};
-pub use shell::{PersistentShell, ShellRunResult};
+pub use shell::ShellRunResult;
 pub use spill::{RETRIEVAL_HINT, SpillRef, save_text};
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use dsh_tools::{Registration, RegistryError, ScopeId, ToolRegistry};
+use dsh_protocol::events::SandboxMode;
+use dsh_protocol::ids::ToolCallId;
+use dsh_sandbox::escalation::EscalationApprover;
+use dsh_sandbox::local::{LocalSandboxConfig, LocalSandboxProvider};
+use dsh_tools::{Registration, RegistryError, ScopeId, ToolExecution, ToolRegistry};
+
+/// Approval channel for one shell call, scoped by its executor identity.
+pub type ShellApprover = dyn EscalationApprover<ToolExecution, ToolCallId>;
 
 /// Box an async block as a hook future (the explicit coercion point
 /// `Box::pin` alone cannot express inside a higher-ranked closure).
@@ -82,6 +91,10 @@ pub(crate) struct ShellContext {
     /// Per-agent persistent shells, keyed by the calling scope (`None` for
     /// standalone calls). Shells spawn lazily on the first call.
     pub shells: shell::ShellRegistry,
+    /// Background work attached to each exact driving agent.
+    jobs: Mutex<HashMap<ScopeId, Arc<jobs::Jobs>>>,
+    /// Runner configuration shared by the shell processes in this session.
+    pub runner: LocalSandboxProvider,
     /// Lazily created private per-process spill directory, used when the
     /// config names no explicit spill root (the TS private tmpdir spill).
     default_spill_dir: OnceLock<PathBuf>,
@@ -101,13 +114,13 @@ impl ShellContext {
 }
 
 impl ShellTools {
-    /// The `bash` tool bound to the workspace root `root` (canonicalized at
+    /// The native shell tool bound to the workspace root `root` (canonicalized at
     /// construction; must exist and be a directory) with default caps.
     pub fn new(root: &Path) -> Result<Self, ShellError> {
         Self::with_config(root, ShellToolsConfig::default())
     }
 
-    /// The `bash` tool bound to `root` with explicit caps.
+    /// The native shell tool bound to `root` with explicit caps.
     pub fn with_config(root: &Path, config: ShellToolsConfig) -> Result<Self, ShellError> {
         let root = root.canonicalize().map_err(|error| ShellError::Root {
             path: root.display().to_string(),
@@ -125,22 +138,90 @@ impl ShellTools {
                 root,
                 config,
                 shells: shell::ShellRegistry::new(),
+                jobs: Mutex::new(HashMap::new()),
+                runner: LocalSandboxProvider::new(LocalSandboxConfig::default())?,
                 default_spill_dir: OnceLock::new(),
             }),
         })
     }
 
-    /// Register `bash` in `scope` (`None` = the global layer), plus its
-    /// `tools/post-execute` retention hook (the TS spill-policy recovery for
-    /// over-budget results).
+    /// Give an agent a job owner with its actual session journal.
+    pub async fn attach_agent(&self, agent: &dsh_loop::Agent) {
+        let jobs = jobs::Jobs::attach(agent).await;
+        self.ctx
+            .jobs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(agent.scope(), jobs);
+    }
+
+    /// Reap jobs and persistent shells before the owner closes its journal.
+    pub async fn close_agent(&self, scope: ScopeId) {
+        let jobs = self
+            .ctx
+            .jobs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&scope);
+        if let Some(jobs) = jobs {
+            jobs.shutdown().await;
+        }
+        self.ctx.shells.close(scope).await;
+    }
+
+    /// Retire the idle shell before applying a different file policy. Active
+    /// background commands keep their owner and block the policy change.
+    pub async fn retire_shell_for_policy_change(&self, scope: ScopeId) -> bool {
+        let has_running_jobs = self
+            .ctx
+            .jobs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&scope)
+            .is_some_and(|jobs| jobs.has_running());
+        if has_running_jobs {
+            return false;
+        }
+        self.ctx.shells.close(scope).await;
+        true
+    }
+
+    /// Register the native shell with the current step's directory and sandbox mode,
+    /// plus its `tools/post-execute` retention hook.
     pub fn register(
         &self,
         registry: &ToolRegistry,
         scope: Option<ScopeId>,
+        cwd: &Path,
+        mode: SandboxMode,
+        approver: Option<Arc<ShellApprover>>,
     ) -> Result<Vec<Registration>, RegistryError> {
-        Ok(vec![
-            registry.register(scope, Arc::new(tool::BashTool::new(&self.ctx)))?,
-            registry.on_post_execute(scope, tool::bash_retention_hook(self.ctx.clone())),
-        ])
+        let jobs = scope.and_then(|scope| {
+            self.ctx
+                .jobs
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&scope)
+                .cloned()
+        });
+        let mut registrations = vec![
+            registry.register(
+                scope,
+                Arc::new(tool::ShellTool::new(
+                    &self.ctx,
+                    cwd,
+                    mode,
+                    approver,
+                    jobs.clone(),
+                )),
+            )?,
+            registry.on_post_execute(scope, tool::shell_retention_hook(self.ctx.clone())),
+        ];
+        if let Some(jobs) = jobs {
+            for tool in jobs::definitions(jobs) {
+                registrations.push(registry.register(scope, tool)?);
+            }
+        }
+        Ok(registrations)
     }
 }
