@@ -24,7 +24,7 @@ use dsh_protocol::ids::FLEET_RUN_PREFIX;
 use dsh_protocol::llm::ToolSchema;
 use dsh_protocol::message::UserMessage;
 use dsh_remote::lsp::{GUIDANCE as LSP_GUIDANCE, LspTools};
-use dsh_shell::persistent::PersistentBash;
+use dsh_shell::persistent::PersistentShell;
 use dsh_shell::{ShellApprover, ShellTools};
 use dsh_skill::FileSystemSkillConfig;
 use dsh_tools::{ScopeId, Tool, ToolRegistry, ToolRestriction};
@@ -77,7 +77,7 @@ pub struct SdkSystemPrompt {
 
 enum ShellCapability {
     Managed(ShellTools),
-    Persistent(Arc<PersistentBash>),
+    Persistent(Arc<PersistentShell>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Ssh(Arc<SshWorkspace>),
 }
@@ -240,7 +240,7 @@ impl SdkSystemPrompt {
         self
     }
 
-    pub fn with_persistent_bash(mut self, bash: Option<Arc<PersistentBash>>) -> Self {
+    pub fn with_persistent_shell(mut self, bash: Option<Arc<PersistentShell>>) -> Self {
         if let Some(bash) = bash {
             self.shell = ShellCapability::Persistent(bash);
         }

@@ -13,7 +13,7 @@ use dsh_llm::provider::LlmProvider;
 use dsh_protocol::events::SandboxMode;
 use dsh_remote::lsp::LspTools;
 use dsh_session::JsonlStore;
-use dsh_shell::persistent::PersistentBash;
+use dsh_shell::persistent::PersistentShell;
 use dsh_tools::ToolRegistry;
 
 use crate::commands::SdkCommandScopes;
@@ -52,7 +52,7 @@ pub struct SdkComposition {
     /// Language servers enabled by the trusted profile.
     pub lsp: Option<Arc<LspTools>>,
     /// Persistent Bash selected by this profile.
-    pub persistent_bash: Option<Arc<PersistentBash>>,
+    pub persistent_shell: Option<Arc<PersistentShell>>,
 }
 
 impl SdkComposition {
@@ -77,7 +77,7 @@ impl SdkComposition {
             local_ptc_config_file: None,
             compaction: BasicCompactionConfig::default(),
             lsp: None,
-            persistent_bash: None,
+            persistent_shell: None,
         }
     }
 
@@ -172,8 +172,8 @@ impl SdkComposition {
         self
     }
 
-    pub fn with_persistent_bash(mut self, bash: Option<Arc<PersistentBash>>) -> Self {
-        self.persistent_bash = bash;
+    pub fn with_persistent_shell(mut self, bash: Option<Arc<PersistentShell>>) -> Self {
+        self.persistent_shell = bash;
         self
     }
 

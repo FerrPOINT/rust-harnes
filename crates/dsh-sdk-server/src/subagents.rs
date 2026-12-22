@@ -48,7 +48,7 @@ type Notify = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub struct SubagentHooks {
     pub(crate) lsp: Option<Arc<dsh_remote::lsp::LspTools>>,
     pub(crate) mcp: Option<Arc<dsh_mcp::McpManager>>,
-    pub(crate) persistent_bash: Option<Arc<dsh_shell::persistent::PersistentBash>>,
+    pub(crate) persistent_shell: Option<Arc<dsh_shell::persistent::PersistentShell>>,
     #[cfg(target_os = "linux")]
     pub(crate) local_ptc: Option<crate::ptc::PtcConfig>,
     pub(crate) notify: Option<Notify>,
@@ -68,11 +68,11 @@ impl SubagentHooks {
         self
     }
 
-    pub fn with_persistent_bash(
+    pub fn with_persistent_shell(
         mut self,
-        bash: Option<Arc<dsh_shell::persistent::PersistentBash>>,
+        bash: Option<Arc<dsh_shell::persistent::PersistentShell>>,
     ) -> Self {
-        self.persistent_bash = bash;
+        self.persistent_shell = bash;
         self
     }
 
@@ -112,7 +112,7 @@ struct Group {
     fleet: Option<FleetChildRun>,
     lsp: Option<Arc<dsh_remote::lsp::LspTools>>,
     mcp: Option<Arc<dsh_mcp::McpManager>>,
-    persistent_bash: Option<Arc<dsh_shell::persistent::PersistentBash>>,
+    persistent_shell: Option<Arc<dsh_shell::persistent::PersistentShell>>,
     #[cfg(target_os = "linux")]
     local_ptc: Option<crate::ptc::PtcConfig>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -144,7 +144,7 @@ impl Subagents {
             fleet: hooks.fleet,
             lsp: hooks.lsp,
             mcp: hooks.mcp,
-            persistent_bash: hooks.persistent_bash,
+            persistent_shell: hooks.persistent_shell,
             #[cfg(target_os = "linux")]
             local_ptc: hooks.local_ptc,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -450,7 +450,7 @@ impl Group {
         )?
         .with_mcp(self.mcp.clone())
         .with_lsp(self.lsp.clone())
-        .with_persistent_bash(self.persistent_bash.clone());
+        .with_persistent_shell(self.persistent_shell.clone());
         #[cfg(target_os = "linux")]
         let prompt = prompt.with_local_ptc(self.local_ptc.clone());
         Ok(prompt)

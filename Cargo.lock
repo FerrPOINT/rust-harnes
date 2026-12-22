@@ -601,6 +601,7 @@ dependencies = [
  "dsh-mcp",
  "dsh-protocol",
  "dsh-remote",
+ "dsh-sandbox",
  "dsh-sdk-server",
  "dsh-session",
  "dsh-shell",
@@ -798,9 +799,12 @@ dependencies = [
  "dsh-tools",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

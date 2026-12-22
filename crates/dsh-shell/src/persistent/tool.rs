@@ -22,11 +22,9 @@ use tokio::time::Instant;
 use crate::args_error;
 use crate::shell::quote_for_bash;
 
-use super::{PersistentBash, PersistentBashConfig, PersistentBashError};
+use super::{PersistentShell, PersistentShellConfig, PersistentShellError, clip};
 
 const RESET: &str = "The persistent bash shell was reset; the next bash call starts from the workspace with a fresh current directory and environment.";
-const LOST_PREFIX: &str = "<response clipped><NOTE>The beginning of this command output was dropped by the terminal scrollback limit. The following text is the earliest retained output.</NOTE>\n";
-const CLIPPED: &str = "<response clipped><NOTE>To save on context only part of this file has been shown to you. You should retry this tool after you have searched inside the file with `grep -n` in order to find the line numbers of what you are looking for.</NOTE>";
 
 struct ActiveTerminal {
     id: String,
@@ -42,14 +40,14 @@ enum TerminalBackend {
 }
 
 pub(super) struct Backend {
-    config: PersistentBashConfig,
+    config: PersistentShellConfig,
     terminal: TerminalBackend,
     slots: Mutex<HashMap<ScopeId, Slot>>,
 }
 
 impl Backend {
     #[cfg(target_os = "linux")]
-    pub fn local(config: PersistentBashConfig) -> Result<Self, PersistentBashError> {
+    pub fn local(config: PersistentShellConfig) -> Result<Self, PersistentShellError> {
         Ok(Self {
             config,
             terminal: TerminalBackend::Local(Box::new(TerminalService::new(
@@ -59,7 +57,7 @@ impl Backend {
         })
     }
 
-    pub fn ssh(config: PersistentBashConfig, connection: Arc<HelperConnection>) -> Self {
+    pub fn ssh(config: PersistentShellConfig, connection: Arc<HelperConnection>) -> Self {
         Self {
             config,
             terminal: TerminalBackend::Ssh(connection),
@@ -79,7 +77,7 @@ impl Backend {
             .or_default();
     }
 
-    pub async fn close(&self, scope: ScopeId) -> Result<(), PersistentBashError> {
+    pub async fn close(&self, scope: ScopeId) -> Result<(), PersistentShellError> {
         #[cfg(target_os = "linux")]
         if let TerminalBackend::Local(terminal) = &self.terminal {
             terminal.dispose(scope).await?;
@@ -102,7 +100,7 @@ impl Backend {
         &self,
         scope: ScopeId,
         active: &mut Option<ActiveTerminal>,
-    ) -> Result<(), PersistentBashError> {
+    ) -> Result<(), PersistentShellError> {
         if let Some(session) = active.as_ref() {
             match &self.terminal {
                 #[cfg(target_os = "linux")]
@@ -121,7 +119,7 @@ impl Backend {
         &self,
         scope: ScopeId,
         mode: SandboxMode,
-    ) -> Result<(), PersistentBashError> {
+    ) -> Result<(), PersistentShellError> {
         match &self.terminal {
             #[cfg(target_os = "linux")]
             TerminalBackend::Local(terminal) => terminal.check_mode(scope, mode).await?,
@@ -145,7 +143,7 @@ impl Backend {
         mode: SandboxMode,
         deadline: Instant,
         cancel: &CancelToken,
-    ) -> Result<ActiveTerminal, PersistentBashError> {
+    ) -> Result<ActiveTerminal, PersistentShellError> {
         let session = match &self.terminal {
             #[cfg(target_os = "linux")]
             TerminalBackend::Local(terminal) => {
@@ -197,7 +195,7 @@ impl Backend {
         id: &str,
         frame: TerminalFrame<'_>,
         cancel: &CancelToken,
-    ) -> Result<SendResult, PersistentBashError> {
+    ) -> Result<SendResult, PersistentShellError> {
         match &self.terminal {
             #[cfg(target_os = "linux")]
             TerminalBackend::Local(terminal) => {
@@ -228,7 +226,7 @@ impl Backend {
 }
 
 struct Bash {
-    backend: Arc<PersistentBash>,
+    backend: Arc<PersistentShell>,
     scope: ScopeId,
     workspace: PathBuf,
     mode: SandboxMode,
@@ -236,12 +234,12 @@ struct Bash {
 }
 
 pub(super) fn register(
-    backend: Arc<PersistentBash>,
+    backend: Arc<PersistentShell>,
     registry: &ToolRegistry,
     scope: ScopeId,
     workspace: &Path,
     mode: SandboxMode,
-) -> Result<Registration, PersistentBashError> {
+) -> Result<Registration, PersistentShellError> {
     let schema = json!({
         "type":"object","additionalProperties":false,"required":["command"],
         "properties":{"command":{"type":"string","description":"The bash command to run. Relative path is preferred in the command."}},
@@ -310,7 +308,7 @@ impl Bash {
         &self,
         command: &str,
         cancel: &CancelToken,
-    ) -> Result<String, PersistentBashError> {
+    ) -> Result<String, PersistentShellError> {
         let backend = &self.backend.inner;
         let frame = Frame::new(command);
         if matches!(backend.terminal, TerminalBackend::Ssh(_))
@@ -475,30 +473,6 @@ impl Frame {
     }
 }
 
-fn clip(text: &str, cap: usize, incomplete: bool) -> String {
-    let mut remaining = cap;
-    let clipped =
-        text.char_indices()
-            .find_map(|(offset, ch)| match remaining.checked_sub(ch.len_utf16()) {
-                Some(next) => {
-                    remaining = next;
-                    None
-                }
-                None => Some(offset),
-            });
-    let prefix = if incomplete && !text.is_empty() {
-        LOST_PREFIX
-    } else {
-        ""
-    };
-    let suffix = if clipped.is_some() || incomplete {
-        CLIPPED
-    } else {
-        ""
-    };
-    format!("{prefix}{}{suffix}", &text[..clipped.unwrap_or(text.len())])
-}
-
 fn with_line(mut text: String, line: &str) -> String {
     if !text.is_empty() {
         text.push('\n');
@@ -507,13 +481,14 @@ fn with_line(mut text: String, line: &str) -> String {
     text
 }
 
-fn failure(error: PersistentBashError) -> ToolFailure {
+fn failure(error: PersistentShellError) -> ToolFailure {
     match error {
-        PersistentBashError::Terminal(
+        PersistentShellError::Workspace { .. } => ToolFailure::new(error.to_string()),
+        PersistentShellError::Terminal(
             TerminalError::Cancelled | TerminalError::Sandbox(SandboxError::Aborted),
         ) => ToolFailure::aborted(),
-        PersistentBashError::Terminal(TerminalError::Sandbox(error)) => error.into(),
-        PersistentBashError::Terminal(other) => ToolFailure::with_info(
+        PersistentShellError::Terminal(TerminalError::Sandbox(error)) => error.into(),
+        PersistentShellError::Terminal(other) => ToolFailure::with_info(
             other.to_string(),
             ToolError {
                 name: "TerminalError".into(),
@@ -521,12 +496,12 @@ fn failure(error: PersistentBashError) -> ToolFailure {
                 reason: None,
             },
         ),
-        PersistentBashError::Ssh(SshError::Remote(remote))
+        PersistentShellError::Ssh(SshError::Remote(remote))
             if remote.code.as_deref() == Some("ABORTED") =>
         {
             ToolFailure::aborted()
         }
-        PersistentBashError::Ssh(SshError::Remote(remote)) => ToolFailure::with_info(
+        PersistentShellError::Ssh(SshError::Remote(remote)) => ToolFailure::with_info(
             remote.message,
             ToolError {
                 name: remote.name,
@@ -534,7 +509,7 @@ fn failure(error: PersistentBashError) -> ToolFailure {
                 reason: None,
             },
         ),
-        PersistentBashError::Ssh(error) => ToolFailure::with_info(
+        PersistentShellError::Ssh(error) => ToolFailure::with_info(
             error.to_string(),
             ToolError {
                 name: "SshError".into(),
@@ -542,6 +517,6 @@ fn failure(error: PersistentBashError) -> ToolFailure {
                 reason: None,
             },
         ),
-        PersistentBashError::Registry(error) => ToolFailure::new(error.to_string()),
+        PersistentShellError::Registry(error) => ToolFailure::new(error.to_string()),
     }
 }

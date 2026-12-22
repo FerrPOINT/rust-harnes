@@ -21,12 +21,9 @@
 //! - [`session_mode`]: the `sandbox/mode` session kit: the write path event
 //!   and its fold.
 //! - [`local`]: the API surface of `packages/sandbox/sandbox-local` —
-//!   `LocalSandboxProvider` with Bubblewrap on Linux and Seatbelt on macOS.
-//!
-//! `packages/sandbox/sandbox-windows-acl` is deliberately not ported (Windows
-//! ACL mechanics are outside the Rust kernel's scope); on hosts without a
-//! usable runner [`policy::SandboxProvider::confine`] fails closed with
-//! `SANDBOX_UNAVAILABLE` instead of running unconfined.
+//!   `LocalSandboxProvider` with Bubblewrap on Linux, Seatbelt on macOS,
+//!   and the restricted-token ACL launcher on Windows. Missing runners fail
+//!   closed with `SANDBOX_UNAVAILABLE`.
 
 pub mod diagnostics;
 pub mod error;
@@ -38,6 +35,8 @@ pub mod remote;
 pub mod roots;
 pub mod service;
 pub mod session_mode;
+#[cfg(windows)]
+pub mod windows_runner;
 
 pub use error::{
     SANDBOX_INVALID_ROOT, SANDBOX_PREPARATION_ERROR_CODES, SANDBOX_PREPARATION_FAILED,

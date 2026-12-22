@@ -38,7 +38,7 @@ pub async fn run(
         .with_command_scopes(config.sdk_command_scopes.clone())
         .with_compaction(config.compaction.clone())
         .with_lsp(config.lsp.clone())
-        .with_persistent_bash(config.persistent_bash.clone());
+        .with_persistent_shell(config.persistent_shell.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let composition = composition.with_ssh(config.ssh.clone());
     #[cfg(target_os = "linux")]

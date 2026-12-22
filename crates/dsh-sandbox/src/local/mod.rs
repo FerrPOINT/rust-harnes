@@ -4,12 +4,8 @@
 //! wrap's enforcement and stderr classification facts. Missing or unusable
 //! confinement fails closed rather than returning the original argv.
 //!
-//! Not ported (see the crate README): the `windows-acl` rung
-//! (`packages/sandbox/sandbox-windows-acl`) — Windows ACL mechanics, its
-//! write grants, and its runner resolution are outside the Rust kernel's
-//! scope. A Windows host therefore has no chain here and every `confine`
-//! fails closed with `SANDBOX_UNAVAILABLE`; a command is never run
-//! unconfined.
+//! Windows uses the sibling native ACL launcher. Its write restrictions are
+//! partial: reads and hard-linked files retain the host boundaries.
 //!
 //! The standalone Landlock profile covers host write effects. The Linux
 //! runtime requires a private mount namespace and uses Bubblewrap.
@@ -71,7 +67,7 @@ impl Default for LocalSandboxConfig {
 }
 
 /// The runner vocabulary of the ported chains (TS
-/// `SelectedRunner['runner']` minus the unported `windows-acl` rung).
+/// `SelectedRunner['runner']`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runner {
     /// Linux bubblewrap.
@@ -80,6 +76,8 @@ pub enum Runner {
     Landlock,
     /// macOS Seatbelt (`sandbox-exec`).
     Seatbelt,
+    /// Windows restricted-token ACL launcher.
+    WindowsAcl,
 }
 
 /// The platform a chain is selected for (TS `internals.platform` takes the
@@ -90,6 +88,8 @@ pub enum Platform {
     Linux,
     /// `darwin`.
     MacOS,
+    /// Windows.
+    Windows,
     /// Every other platform: no chain, fail closed.
     Other,
 }
@@ -101,6 +101,8 @@ impl Platform {
             Self::Linux
         } else if cfg!(target_os = "macos") {
             Self::MacOS
+        } else if cfg!(windows) {
+            Self::Windows
         } else {
             Self::Other
         }
@@ -158,6 +160,7 @@ fn platform_chain(platform: Platform) -> Vec<Runner> {
     match platform {
         Platform::Linux => vec![Runner::Bwrap],
         Platform::MacOS => vec![Runner::Seatbelt],
+        Platform::Windows => vec![Runner::WindowsAcl],
         Platform::Other => Vec::new(),
     }
 }
@@ -170,6 +173,7 @@ fn denial_signatures(runner: Runner) -> Vec<String> {
         Runner::Bwrap => &BWRAP_DENIAL_SIGNATURES,
         Runner::Landlock => &["permission denied"],
         Runner::Seatbelt => &["operation not permitted"],
+        Runner::WindowsAcl => &["access is denied", "access denied"],
     };
     signatures
         .iter()
@@ -196,6 +200,11 @@ fn runner_failure_rules(runner: Runner) -> Vec<RunnerFailureRule> {
         Runner::Bwrap => bwrap_runner_failure_rules(),
         Runner::Landlock => landlock_runner_failure_rules(),
         Runner::Seatbelt => seatbelt_runner_failure_rules(),
+        Runner::WindowsAcl => vec![RunnerFailureRule {
+            allowed_exit_codes: Some(vec![127]),
+            fatal_signatures: vec!["windows-acl-run: ".into()],
+            informational_lines: None,
+        }],
     }
 }
 
@@ -242,7 +251,28 @@ fn probe_runner(runner: Runner, internals: &SandboxInternals, timeout: Duration)
                 ProbeVerdict::Unusable
             }
         }
+        Runner::WindowsAcl => {
+            let Some(runner) = windows_runner_path() else {
+                return ProbeVerdict::Unusable;
+            };
+            if probes::default_probe_windows_acl(&runner, timeout) {
+                ProbeVerdict::Partial
+            } else {
+                ProbeVerdict::Unusable
+            }
+        }
     }
+}
+
+fn windows_runner_path() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let path = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("dsh-windows-sandbox-run.exe");
+    path.is_file().then_some(path)
 }
 
 /// Probe the configured runner. A sole Seatbelt candidate applies its
@@ -437,6 +467,79 @@ impl LocalSandboxProvider {
                     .unwrap_or_else(|| PathBuf::from("sandbox-exec"));
                 let mut argv = vec![exec.display().to_string()];
                 argv.extend(seatbelt_profile_args(policy)?);
+                Ok(argv)
+            }
+            Runner::WindowsAcl => {
+                let runner = windows_runner_path().ok_or_else(|| {
+                    SandboxError::unavailable(
+                        policy.mode,
+                        Some("Windows ACL launcher is absent".into()),
+                    )
+                })?;
+                let workspace = policy.workspace_root.canonicalize().map_err(|error| {
+                    SandboxError::invalid_root(
+                        policy.workspace_root.display().to_string(),
+                        error.to_string(),
+                        "sandbox workspace",
+                    )
+                })?;
+                if !workspace.is_dir() || workspace != policy.workspace_root {
+                    return Err(SandboxError::invalid_root(
+                        policy.workspace_root.display().to_string(),
+                        "expected a physical directory",
+                        "sandbox workspace",
+                    ));
+                }
+                let runner = runner.to_str().ok_or_else(|| {
+                    SandboxError::unavailable(
+                        policy.mode,
+                        Some("Windows ACL launcher path must be Unicode".into()),
+                    )
+                })?;
+                let workspace = workspace.to_str().ok_or_else(|| {
+                    SandboxError::invalid_root(
+                        policy.workspace_root.display().to_string(),
+                        "expected a Unicode directory path",
+                        "sandbox workspace",
+                    )
+                })?;
+                let mut argv = vec![
+                    runner.to_owned(),
+                    "--workspace".into(),
+                    workspace.to_owned(),
+                    "--mode".into(),
+                    match policy.mode {
+                        ConfinedSandboxMode::ReadOnly => "read-only",
+                        ConfinedSandboxMode::WorkspaceWrite => "workspace-write",
+                    }
+                    .into(),
+                ];
+                if policy.mode == ConfinedSandboxMode::WorkspaceWrite {
+                    for root in policy.additional_writable_roots.as_deref().unwrap_or(&[]) {
+                        let physical = root.canonicalize().map_err(|error| {
+                            SandboxError::invalid_root(
+                                root.display().to_string(),
+                                error.to_string(),
+                                "additional writable directory",
+                            )
+                        })?;
+                        if !physical.is_dir() || &physical != root {
+                            return Err(SandboxError::invalid_root(
+                                root.display().to_string(),
+                                "expected a physical directory",
+                                "additional writable directory",
+                            ));
+                        }
+                        let physical = physical.to_str().ok_or_else(|| {
+                            SandboxError::invalid_root(
+                                root.display().to_string(),
+                                "expected a Unicode directory path",
+                                "additional writable directory",
+                            )
+                        })?;
+                        argv.extend(["--root".into(), physical.to_owned()]);
+                    }
+                }
                 Ok(argv)
             }
         }

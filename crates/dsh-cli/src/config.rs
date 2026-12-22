@@ -32,7 +32,7 @@ use dsh_sdk_server::ptc::PtcConfig;
 use dsh_sdk_server::working_directory::SshProfile;
 use dsh_sdk_server::working_directory::WorkspaceFiles;
 use dsh_session::{DEFAULT_SESSIONS_DIR, SessionHandle, default_sessions_dir};
-use dsh_shell::persistent::{PersistentBash, PersistentBashConfig};
+use dsh_shell::persistent::{PersistentShell, PersistentShellConfig};
 
 use crate::error::CliError;
 
@@ -58,7 +58,9 @@ pub struct CliConfig {
     /// Language servers enabled by an explicit trusted profile.
     pub lsp: Option<LspConfig>,
     /// Persistent Bash profile over the local terminal service.
-    pub persistent_bash: Option<PersistentBashConfig>,
+    pub persistent_bash: Option<PersistentShellConfig>,
+    /// Persistent PowerShell profile on Windows.
+    pub persistent_pwsh: Option<PersistentShellConfig>,
     /// Trusted SSH environment for ordinary headless and SDK sessions.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub ssh: Option<SshConfig>,
@@ -218,7 +220,7 @@ pub struct ResolvedConfig {
     /// Fleet configuration, needed only by that launcher profile.
     pub fleet: Option<FleetSection>,
     pub lsp: Option<Arc<LspTools>>,
-    pub persistent_bash: Option<Arc<PersistentBash>>,
+    pub persistent_shell: Option<Arc<PersistentShell>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub ssh: Option<SshProfile>,
     /// PTC on the local Linux workspace.
@@ -531,9 +533,21 @@ pub(crate) fn resolve(
     let local_bash = config.persistent_bash.as_ref();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let local_bash = local_bash.filter(|_| config.ssh.is_none());
-    let persistent_bash = local_bash
+    if local_bash.is_some() && config.persistent_pwsh.is_some() {
+        return Err(invalid("select only one persistent shell".to_owned()));
+    }
+    if config.persistent_pwsh.is_some() && !cfg!(windows) {
+        return Err(invalid("persistent PowerShell requires Windows".to_owned()));
+    }
+    let persistent_shell = local_bash
         .cloned()
-        .map(PersistentBash::new)
+        .map(PersistentShell::new)
+        .or_else(|| {
+            config
+                .persistent_pwsh
+                .clone()
+                .map(PersistentShell::new_pwsh)
+        })
         .transpose()
         .map_err(|error| invalid(error.to_string()))?
         .map(Arc::new);
@@ -572,7 +586,7 @@ pub(crate) fn resolve(
                     "SSH persistent Bash requires ssh.processMode".into(),
                 ));
             }
-            PersistentBash::validate_ssh(settings).map_err(|error| invalid(error.to_string()))?;
+            PersistentShell::validate_ssh(settings).map_err(|error| invalid(error.to_string()))?;
         }
         let expected = ssh.process_mode.unwrap_or(SandboxMode::ReadOnly);
         if config
@@ -617,7 +631,7 @@ pub(crate) fn resolve(
         compaction: config.compaction.clone(),
         fleet: config.fleet.clone(),
         lsp,
-        persistent_bash,
+        persistent_shell,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         ssh,
         #[cfg(target_os = "linux")]

@@ -564,7 +564,7 @@ pub async fn run(
     let hooks = dsh_sdk_server::subagents::SubagentHooks::default()
         .with_mcp(mcp.clone())
         .with_lsp(config.lsp.clone())
-        .with_persistent_bash(config.persistent_bash.clone());
+        .with_persistent_shell(config.persistent_shell.clone());
     #[cfg(target_os = "linux")]
     let hooks = hooks.with_local_ptc(config.local_ptc.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -582,7 +582,7 @@ pub async fn run(
                 attachments.clone(),
             )?
             .with_lsp(config.lsp.clone())
-            .with_persistent_bash(config.persistent_bash.clone());
+            .with_persistent_shell(config.persistent_shell.clone());
             #[cfg(target_os = "linux")]
             let prompt = prompt.with_local_ptc(config.local_ptc.clone());
             prompt

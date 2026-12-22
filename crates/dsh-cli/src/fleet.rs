@@ -45,7 +45,7 @@ pub async fn run(
         .with_sandbox_mode(config.permission_mode)
         .with_compaction(config.compaction.clone())
         .with_lsp(config.lsp.clone())
-        .with_persistent_bash(config.persistent_bash.clone());
+        .with_persistent_shell(config.persistent_shell.clone());
     #[cfg(target_os = "linux")]
     let composition = composition.with_local_ptc(
         config.local_ptc.clone(),

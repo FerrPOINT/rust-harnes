@@ -39,7 +39,11 @@ enum InstalledPatch {
     Lsp { config: dsh_remote::lsp::LspConfig },
     #[serde(rename = "persistent-bash")]
     PersistentBash {
-        config: dsh_shell::persistent::PersistentBashConfig,
+        config: dsh_shell::persistent::PersistentShellConfig,
+    },
+    #[serde(rename = "persistent-pwsh")]
+    PersistentPwsh {
+        config: dsh_shell::persistent::PersistentShellConfig,
     },
 }
 
@@ -148,6 +152,7 @@ fn config(
     let mut skills = None;
     let mut lsp = None;
     let mut persistent_bash = None;
+    let mut persistent_pwsh = None;
     for patch in patches {
         let duplicate = match patch {
             InstalledPatch::Provider { config } => providers.replace(config.providers).is_some(),
@@ -155,10 +160,14 @@ fn config(
             InstalledPatch::Skills { config } => skills.replace(config).is_some(),
             InstalledPatch::Lsp { config } => lsp.replace(config).is_some(),
             InstalledPatch::PersistentBash { config } => persistent_bash.replace(config).is_some(),
+            InstalledPatch::PersistentPwsh { config } => persistent_pwsh.replace(config).is_some(),
         };
         if duplicate {
             return Err("Fleet installed more than one patch of the same kind");
         }
+    }
+    if persistent_bash.is_some() && persistent_pwsh.is_some() {
+        return Err("Fleet must select only one persistent shell");
     }
     let providers = providers
         .filter(|providers| providers.len() == 1)
@@ -244,6 +253,7 @@ fn config(
             fleet: Some(fleet),
             lsp,
             persistent_bash,
+            persistent_pwsh,
             ..CliConfig::default()
         },
         prompt,

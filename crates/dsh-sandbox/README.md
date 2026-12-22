@@ -125,24 +125,28 @@ sh-скрипты `landlock-run`/`sandbox-exec` — парсинг full/partial,
 exit 125 → unusable, таймаут пробы, выбор seatbelt по цепочке, реальные
 пробы текущей платформы (usable-или-unavailable), Send-проверка ошибки.
 
+## Windows
+
+`dsh-windows-sandbox-run.exe` устанавливается рядом с `dsh-rs.exe` и процессом,
+который встраивает SDK. Провайдер проверяет запуск с ограниченным токеном;
+при отсутствии launcher или ошибке пробы запуск запрещён. Для `workspace-write`
+launcher выдаёт права SID рабочего каталога и отдельного временного каталога,
+а после завершения отзывает права временного каталога. Права рабочего каталога
+сохраняются для повторных запусков. Ограничение касается записи: чтение и доступ
+через существующие жёсткие ссылки остаются в границах прав пользователя.
+
 ## Портировано / не портировано
 
 Портировано: `sandbox` (словарь, ошибки, roots, diagnostics, escalation,
 locales, remote-policy), `sandbox-policy` (сервис, session-mode kit,
 `render_policy_context`), `sandbox-local` (конфиг, цепочки, пробы, профили
-bwrap/landlock/seatbelt, fail-closed `confine`).
+bwrap/landlock/seatbelt/Windows ACL, fail-closed `confine`).
 
 Осознанно не портировано:
 
-- **`sandbox-windows-acl`** — Windows ACL/SID/гранты через icacls; в
-  Rust-ядре нет ни Windows-runner'а, ни безопасного способа проверить
-  семантику грантов на целевой платформе. Осознанное решение: Windows
-  получает `SANDBOX_UNAVAILABLE`, а не имитацию. Ранг пакета остаётся
-  открытым гейтом.
 - **Cordis-механика** (плагинный DI, effect-scope) — заменена явными
   конструкторами и RAII-хендлами.
-- **Кэш probe-результатов и WMI/OS-диагностика сборки** Windows-пакета —
-  вместе с ним.
+- **WMI/OS-диагностика сборки** Windows-пакета.
 - **Node-специфичная дискриминация syscall/path в spawn-эвристике** —
   сохранена семантика (ErrorKind + исполняемость + workdir), без
   привязки к errno Node.

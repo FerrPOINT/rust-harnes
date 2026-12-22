@@ -1,4 +1,4 @@
-//! The persistent Bash profile uses the owner-scoped terminal service.
+//! Persistent shell profiles use one shell per owning agent.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,18 +13,47 @@ use dsh_remote::ssh::{HelperConnection, SshError};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tool;
+#[cfg(windows)]
+mod windows;
 
-/// Persistent Bash settings from the launch profile.
+const LOST_PREFIX: &str = "<response clipped><NOTE>The beginning of this command output was dropped by the terminal scrollback limit. The following text is the earliest retained output.</NOTE>\n";
+const CLIPPED: &str = "<response clipped><NOTE>To save on context only part of this file has been shown to you. You should retry this tool after you have searched inside the file with `grep -n` to find the line numbers of what you are looking for.</NOTE>";
+
+fn clip(text: &str, cap: usize, incomplete: bool) -> String {
+    let mut remaining = cap;
+    let clipped =
+        text.char_indices()
+            .find_map(|(offset, ch)| match remaining.checked_sub(ch.len_utf16()) {
+                Some(next) => {
+                    remaining = next;
+                    None
+                }
+                None => Some(offset),
+            });
+    let prefix = if incomplete && !text.is_empty() {
+        LOST_PREFIX
+    } else {
+        ""
+    };
+    let suffix = if clipped.is_some() || incomplete {
+        CLIPPED
+    } else {
+        ""
+    };
+    format!("{prefix}{}{suffix}", &text[..clipped.unwrap_or(text.len())])
+}
+
+/// Persistent shell settings from the launch profile.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct PersistentBashConfig {
+pub struct PersistentShellConfig {
     pub backend_type: String,
     pub timeout_ms: u32,
     pub max_output_chars: usize,
     pub description: String,
 }
 
-impl Default for PersistentBashConfig {
+impl Default for PersistentShellConfig {
     fn default() -> Self {
         Self {
             backend_type: "shell".into(),
@@ -36,7 +65,9 @@ impl Default for PersistentBashConfig {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum PersistentBashError {
+pub enum PersistentShellError {
+    #[error("invalid persistent shell workspace {path}: {detail}")]
+    Workspace { path: String, detail: String },
     #[error(transparent)]
     Terminal(#[from] TerminalError),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -46,20 +77,22 @@ pub enum PersistentBashError {
     Registry(#[from] RegistryError),
 }
 
-/// The Bash tool mounted by a profile that selects an interactive PTY.
-pub struct PersistentBash {
+/// The shell tool mounted by a profile that selects a persistent backend.
+pub struct PersistentShell {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     inner: tool::Backend,
+    #[cfg(windows)]
+    inner: windows::Backend,
 }
 
-impl std::fmt::Debug for PersistentBash {
+impl std::fmt::Debug for PersistentShell {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.debug_struct("PersistentBash").finish_non_exhaustive()
+        out.debug_struct("PersistentShell").finish_non_exhaustive()
     }
 }
 
-impl PersistentBash {
-    pub fn new(config: PersistentBashConfig) -> Result<Self, PersistentBashError> {
+impl PersistentShell {
+    pub fn new(config: PersistentShellConfig) -> Result<Self, PersistentShellError> {
         Self::validate(&config)?;
         #[cfg(target_os = "linux")]
         {
@@ -73,14 +106,33 @@ impl PersistentBash {
         }
     }
 
+    /// Select the native persistent PowerShell backend.
+    pub fn new_pwsh(config: PersistentShellConfig) -> Result<Self, PersistentShellError> {
+        Self::validate(&config)?;
+        #[cfg(windows)]
+        {
+            let mut config = config;
+            if config.description == PersistentShellConfig::default().description {
+                config.description = "Run commands in a persistent PowerShell shell. State, including the current directory and exported environment variables, persists across calls for this agent.".into();
+            }
+            Ok(Self {
+                inner: windows::Backend::new(config),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Err(TerminalError::NoBackend("pwsh".into()).into())
+        }
+    }
+
     /// Validate settings shared by the local and SSH PTY backends.
-    pub fn validate(config: &PersistentBashConfig) -> Result<(), PersistentBashError> {
+    pub fn validate(config: &PersistentShellConfig) -> Result<(), PersistentShellError> {
         if config.timeout_ms == 0
             || config.max_output_chars == 0
             || config.description.trim().is_empty()
         {
             return Err(TerminalError::Invalid(
-                "persistent Bash requires positive bounds and a description",
+                "persistent shell requires positive bounds and a description",
             )
             .into());
         }
@@ -92,9 +144,9 @@ impl PersistentBash {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn over_ssh(
-        config: PersistentBashConfig,
+        config: PersistentShellConfig,
         connection: Arc<HelperConnection>,
-    ) -> Result<Self, PersistentBashError> {
+    ) -> Result<Self, PersistentShellError> {
         Self::validate_ssh(&config)?;
         if connection.terminal_mode().is_none() {
             return Err(TerminalError::NoBackend("SSH Bash".into()).into());
@@ -105,7 +157,7 @@ impl PersistentBash {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn validate_ssh(config: &PersistentBashConfig) -> Result<(), PersistentBashError> {
+    pub fn validate_ssh(config: &PersistentShellConfig) -> Result<(), PersistentShellError> {
         Self::validate(config)?;
         if config.timeout_ms > dsh_protocol::ssh::MAX_TERMINAL_TIMEOUT_MS {
             return Err(
@@ -118,16 +170,23 @@ impl PersistentBash {
     pub fn attach(&self, scope: ScopeId) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.inner.attach(scope);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        self.inner.attach(scope);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = scope;
     }
 
-    pub async fn close(&self, scope: ScopeId) -> Result<(), PersistentBashError> {
+    pub async fn close(&self, scope: ScopeId) -> Result<(), PersistentShellError> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.inner.close(scope).await
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            self.inner.close(scope).await;
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = scope;
             Ok(())
@@ -140,12 +199,16 @@ impl PersistentBash {
         scope: ScopeId,
         workspace: &Path,
         mode: SandboxMode,
-    ) -> Result<Registration, PersistentBashError> {
+    ) -> Result<Registration, PersistentShellError> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             tool::register(self.clone(), registry, scope, workspace, mode)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        {
+            windows::register(self.clone(), registry, scope, workspace, mode)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (registry, scope, workspace, mode);
             Err(TerminalError::NoBackend("shell".into()).into())

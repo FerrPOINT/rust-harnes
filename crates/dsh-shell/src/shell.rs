@@ -29,7 +29,8 @@ use dsh_sandbox::local::LocalSandboxProvider;
 use dsh_sandbox::{ConfinedArgv, ConfinedSandboxMode, SandboxError, SandboxPolicy};
 use dsh_tools::{CancelToken, ScopeId};
 #[cfg(not(windows))]
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 #[cfg(not(windows))]
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 
@@ -70,7 +71,6 @@ fn inherit_environment(name: &OsStr) -> bool {
 
 /// Read chunk size of the marker scan loop.
 const READ_CHUNK: usize = 8192;
-#[cfg(not(windows))]
 const MAX_COMPLETION_BYTES: usize = 8192;
 
 pub(crate) type OutputObserver = Arc<dyn Fn(&[u8]) + Send + Sync>;
@@ -354,12 +354,12 @@ impl ShellExecutor {
         &mut self,
         spec: &ShellExecSpec,
         binding: &ShellBinding,
-        _runner: &LocalSandboxProvider,
+        runner: &LocalSandboxProvider,
         cancel: &CancelToken,
         spill_dir: &Path,
         live_output: Option<LiveCapture<'_>>,
     ) -> Result<ShellRunResult, ShellError> {
-        powershell::run(spec, binding, cancel, spill_dir, live_output).await
+        powershell::run(spec, binding, runner, cancel, spill_dir, live_output).await
     }
 }
 
@@ -506,13 +506,11 @@ fn pipe_error(error: std::io::Error) -> ShellError {
     }
 }
 
-#[cfg(not(windows))]
 struct FramedOutput {
     pending: Vec<u8>,
     capture: StreamCapture,
 }
 
-#[cfg(not(windows))]
 impl FramedOutput {
     fn new(spec: &ShellExecSpec, spill_dir: &Path, name: &'static str) -> Self {
         Self {
@@ -584,7 +582,6 @@ pub(crate) fn quote_for_bash(value: &str) -> String {
 /// semantics): a command whose output does not end with a newline gets the
 /// marker appended to its last line, and the bytes before the marker are
 /// the command's output.
-#[cfg(not(windows))]
 fn scan_frame(
     pending: &mut Vec<u8>,
     end_marker: &str,
@@ -640,7 +637,6 @@ fn scan_frame(
 }
 
 /// Find the first occurrence of `needle` in `haystack`.
-#[cfg(not(windows))]
 fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
@@ -679,7 +675,7 @@ impl StreamCapture {
             spill: None,
             spill_path: None,
             spill_written: 0,
-            spill_discarded: false,
+            spill_discarded: spill_cap == 0,
             observer: None,
         }
     }

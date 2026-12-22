@@ -1271,7 +1271,7 @@ impl SdkServer {
                     self.inner.fleet_prompt.as_ref(),
                 )?
                 .with_lsp(self.inner.composition.lsp.clone())
-                .with_persistent_bash(self.inner.composition.persistent_bash.clone());
+                .with_persistent_shell(self.inner.composition.persistent_shell.clone());
                 #[cfg(target_os = "linux")]
                 let prompt = prompt.with_local_ptc(self.inner.composition.local_ptc.clone());
                 (prompt, WorkingDirectory::new(workspace))
@@ -1337,7 +1337,7 @@ impl SdkServer {
                         ssh: ssh_for_children,
                         lsp: self.inner.composition.lsp.clone(),
                         mcp: self.inner.composition.mcp.clone(),
-                        persistent_bash: self.inner.composition.persistent_bash.clone(),
+                        persistent_shell: self.inner.composition.persistent_shell.clone(),
                         #[cfg(target_os = "linux")]
                         local_ptc: self.inner.composition.local_ptc.clone(),
                         notify: Some(Arc::new(move |method, params| {

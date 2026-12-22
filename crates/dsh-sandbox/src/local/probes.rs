@@ -102,6 +102,31 @@ pub fn default_probe_bwrap(timeout: Duration) -> bool {
         .is_some_and(|output| output.status == Some(0))
 }
 
+/// Check the actual restricted token launch without changing any directory ACL.
+pub fn default_probe_windows_acl(runner: &Path, timeout: Duration) -> bool {
+    let Some(root) = std::env::current_dir()
+        .ok()
+        .and_then(|path| path.canonicalize().ok())
+    else {
+        return false;
+    };
+    let Some(system) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    let executable = std::path::PathBuf::from(system)
+        .join("System32")
+        .join("whoami.exe");
+    let args = [
+        "--workspace".into(),
+        root.display().to_string(),
+        "--mode".into(),
+        "read-only".into(),
+        "--".into(),
+        executable.display().to_string(),
+    ];
+    run_probe(runner, &args, timeout, false).is_some_and(|output| output.status == Some(0))
+}
+
 /// Functional Seatbelt probe (TS `defaultProbeSeatbelt`): apply the real
 /// `read-only` profile through `sandbox-exec -p` and run `true` under it —
 /// exit 0 means the kernel accepted and enforced the profile. A missing

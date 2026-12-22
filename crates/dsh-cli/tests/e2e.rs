@@ -2850,6 +2850,129 @@ async fn default_windows_cli_and_sdk_publish_durable_powershell_results() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_cli_and_sdk_apply_sandbox_to_powershell() {
+    for profile in ["headless", "sdk"] {
+        for mode in ["read-only", "workspace-write"] {
+            let scratch = tempfile::tempdir().expect("fixture");
+            let outside = scratch.path().join("outside.txt");
+            let outside_literal = outside.display().to_string().replace('\'', "''");
+            let mock = MockLlm::start(vec![
+                sse_tool_calls(&[("inside", "pwsh", json!({
+                    "description":"Write inside the workspace",
+                    "command":"$ErrorActionPreference = 'Stop'; [IO.File]::WriteAllText('inside.txt', 'written')"
+                }))]),
+                sse_tool_calls(&[("outside", "pwsh", json!({
+                    "description":"Try writing outside the workspace",
+                    "command":format!("$ErrorActionPreference = 'Stop'; [IO.File]::WriteAllText('{outside_literal}', 'forbidden')")
+                }))]),
+                sse_text_reply("Sandbox checked"),
+            ]).await;
+            let config = write_config(scratch.path(), &mock.base_url());
+            let settings = std::fs::read_to_string(&config).expect("config");
+            std::fs::write(
+                &config,
+                format!("{settings}\npermission_mode = \"{mode}\"\n"),
+            )
+            .expect("configure sandbox");
+            if profile == "sdk" {
+                run_sdk_turn(
+                    scratch.path(),
+                    &config,
+                    "sandbox-fixture",
+                    false,
+                    "sdk-fixture-key",
+                    json!([{"type":"text","text":"Check sandbox"}]),
+                )
+                .await;
+            } else {
+                let run = run_dsh_rs(
+                    scratch.path(),
+                    &[
+                        "--profile",
+                        profile,
+                        "--config",
+                        config.to_str().expect("config path"),
+                        "Check sandbox",
+                    ],
+                )
+                .await;
+                assert_eq!(run.status, 0, "{}\n{}", run.stdout, run.stderr);
+            }
+            assert_eq!(mock.recorded().len(), 3, "{profile}: {mode}");
+            let inside = scratch.path().join("workspace/inside.txt");
+            assert_eq!(
+                inside.exists(),
+                mode == "workspace-write",
+                "{profile}: {mode}"
+            );
+            assert!(!outside.exists(), "{profile}: {mode}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn persistent_pwsh_profile_keeps_state_in_headless_and_sdk() {
+    for profile in ["headless", "sdk"] {
+        let mock = MockLlm::start(vec![
+            sse_tool_calls(&[("pwsh_seed", "pwsh", json!({
+                "command":"New-Item -ItemType Directory nested | Out-Null; Set-Location nested; $env:DSH_TEST_VALUE = 'retained'"
+            }))]),
+            sse_tool_calls(&[("pwsh_state", "pwsh", json!({
+                "command":"Write-Output \"state=$env:DSH_TEST_VALUE;cwd=$($PWD.Path)\""
+            }))]),
+            sse_text_reply("Persistent PowerShell verified"),
+        ]).await;
+        let scratch = tempfile::tempdir().unwrap();
+        let config = write_config(scratch.path(), &mock.base_url());
+        let settings = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!(
+                "{settings}\npermission_mode = \"workspace-write\"\n\n[persistent_pwsh]\ntimeoutMs = 10000\n"
+        )).unwrap();
+        if profile == "sdk" {
+            let frames = run_sdk_turn(
+                scratch.path(),
+                &config,
+                "pwsh-fixture",
+                false,
+                "e2e-test-key",
+                json!([{"type":"text","text":"Check persistent PowerShell"}]),
+            )
+            .await;
+            assert!(
+                frames
+                    .iter()
+                    .any(|frame| frame.to_string().contains("Persistent PowerShell verified"))
+            );
+        } else {
+            let run = run_dsh_rs(
+                scratch.path(),
+                &[
+                    "--profile",
+                    profile,
+                    "--config",
+                    config.to_str().unwrap(),
+                    "Check persistent PowerShell",
+                ],
+            )
+            .await;
+            assert_eq!(run.status, 0, "{}\n{}", run.stdout, run.stderr);
+            assert!(run.stdout.contains("Persistent PowerShell verified"));
+        }
+        let requests = mock.recorded();
+        assert_eq!(requests.len(), 3, "{profile}");
+        let state = provider_tool_result(&requests[2].1, "pwsh_state");
+        assert_ne!(state["is_error"], true, "{profile}: {state}");
+        let output = state["content"][0]["text"].as_str().unwrap();
+        assert!(
+            output.contains("state=retained;cwd=") && output.contains("nested"),
+            "{profile}: {output}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn persistent_bash_profile_keeps_a_pty_and_resets_it_on_exit_and_timeout() {

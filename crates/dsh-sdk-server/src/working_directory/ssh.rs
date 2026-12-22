@@ -15,7 +15,7 @@ use dsh_protocol::{
 };
 use dsh_remote::ssh::{HelperConnection, SshConfig, SshError, SshSkillProvider};
 use dsh_session::SessionHandle;
-use dsh_shell::persistent::{PersistentBash, PersistentBashConfig};
+use dsh_shell::persistent::{PersistentShell, PersistentShellConfig};
 use dsh_tools::{
     CancelToken, Registration, ScopeId, Tool, ToolFailure, ToolRegistry, ToolRunContext,
 };
@@ -28,7 +28,7 @@ use crate::ptc::{ProgramTool, ProgramWorld, PtcConfig};
 #[derive(Clone, Debug)]
 pub struct SshProfile {
     pub connection: SshConfig,
-    pub bash: Option<PersistentBashConfig>,
+    pub bash: Option<PersistentShellConfig>,
     pub lsp: Option<LspConfig>,
     pub ptc: Option<PtcConfig>,
 }
@@ -37,7 +37,7 @@ pub struct SshProfile {
 pub struct SshWorkspace {
     profile: SshProfile,
     connection: Arc<HelperConnection>,
-    bash: Option<Arc<PersistentBash>>,
+    bash: Option<Arc<PersistentShell>>,
     id: String,
     mode: SandboxMode,
     tools: Vec<ToolSchema>,
@@ -58,7 +58,7 @@ impl SshWorkspace {
         let bash = profile
             .bash
             .as_ref()
-            .map(|config| PersistentBash::over_ssh(config.clone(), connection.clone()))
+            .map(|config| PersistentShell::over_ssh(config.clone(), connection.clone()))
             .transpose()
             .map_err(|error| SdkError::validation(error.to_string()))?
             .map(Arc::new);
