@@ -4,8 +4,7 @@
 //! The crate owns one full turn of work: queued inbox input, turn/step
 //! boundaries, system-prompt admission, the runtime-context snapshot, request
 //! header/context logging, assistant stream attempts with bounded retries,
-//! and the ordered tool-call batch with abort recovery. Compaction and
-//! subagents are deliberately out of scope (see the crate README).
+//! context compaction, and the ordered tool-call batch with abort recovery.
 //!
 //! Central types: [`AgentLoop`] (factory), [`Agent`] (driver handle),
 //! [`LoopSession`] (validated durable append with folds),
@@ -14,9 +13,11 @@
 
 pub mod attempt;
 pub mod batch;
+mod compaction;
 pub mod driver;
 pub mod error;
 pub mod events;
+mod image_offload;
 pub mod inbox;
 pub mod model;
 pub mod prompt;
@@ -30,6 +31,7 @@ pub use batch::{
     BatchLog, DEFAULT_MAX_PARALLEL_TOOL_CALLS, ToolBatchCall, ToolBatchInput, ToolBatchResult,
     ToolCallOutcome, execute_tool_batch,
 };
+pub use compaction::CompactionReceipt;
 pub use driver::{Agent, AgentLoop, AgentLoopConfig, AgentOptions};
 pub use error::LoopError;
 pub use events::{AgentChannels, AgentStatus};

@@ -42,5 +42,5 @@ pub use result::{
     failure_message_from_content,
 };
 pub use scope::{ScopeId, SourceId};
-pub use step::ToolStep;
+pub use step::{ImageInputUnavailable, ToolStep};
 pub use tool::{Tool, project_tool_schema};

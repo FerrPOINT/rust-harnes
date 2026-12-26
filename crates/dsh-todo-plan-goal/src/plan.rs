@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use dsh_protocol::command::NativeCommand;
 use dsh_protocol::events::{CommandDoneKind, PlanModeData, SessionEvent, SessionEventKind};
 use dsh_protocol::ids::CommandId;
 use dsh_tools::{
@@ -88,7 +89,9 @@ pub fn plan_init() -> PlanUnitState {
 /// `stateVersion` 5).
 pub fn plan_apply(state: PlanUnitState, event: &SessionEvent) -> PlanUnitState {
     match &event.kind {
-        SessionEventKind::CommandRun(data) if data.name == "plan" => {
+        SessionEventKind::CommandRun(data)
+            if NativeCommand::from_invocation(data) == Some(NativeCommand::Plan) =>
+        {
             let Some(args) = &data.args else {
                 return state;
             };

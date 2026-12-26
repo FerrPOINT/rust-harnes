@@ -102,11 +102,9 @@ impl ReactLoopInbox {
             .claim_discarded
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = true;
-        let next_step = self.next_step().await;
-        self.splice(InboxTarget::NextStep, 0, next_step.len() as i64, Vec::new())
+        self.splice(InboxTarget::NextStep, 0, i64::MAX, Vec::new())
             .await?;
-        let next_turn = self.next_turn().await;
-        self.splice(InboxTarget::NextTurn, 0, next_turn.len() as i64, Vec::new())
+        self.splice(InboxTarget::NextTurn, 0, i64::MAX, Vec::new())
             .await?;
         Ok(())
     }
@@ -121,15 +119,8 @@ impl ReactLoopInbox {
             .claim_discarded
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = false;
-        let next_step = self.next_step().await;
         let mut claimed = self
-            .mutate(
-                InboxTarget::NextStep,
-                0,
-                next_step.len() as i64,
-                Vec::new(),
-                false,
-            )
+            .mutate(InboxTarget::NextStep, 0, i64::MAX, Vec::new(), false)
             .await?;
         if target == InboxTarget::NextTurn {
             claimed.extend(
@@ -145,11 +136,7 @@ impl ReactLoopInbox {
 
     /// Append one message to a pending list.
     pub async fn append(&self, target: InboxTarget, message: UserMessage) -> Result<(), LoopError> {
-        let length = match target {
-            InboxTarget::NextTurn => self.next_turn().await.len(),
-            InboxTarget::NextStep => self.next_step().await.len(),
-        };
-        self.splice(target, length as i64, 0, vec![message]).await?;
+        self.splice(target, SPLICE_END, 0, vec![message]).await?;
         Ok(())
     }
 
@@ -221,49 +208,52 @@ impl ReactLoopInbox {
         inserted: Vec<UserMessage>,
         discard_removed: bool,
     ) -> Result<Vec<UserMessage>, LoopError> {
-        let state = self.session.state().await;
-        let queue = match target {
-            InboxTarget::NextTurn => &state.inbox.queues.next_turn,
-            InboxTarget::NextStep => &state.inbox.queues.next_step,
-        };
-        let length = queue.len() as i64;
-        let actual_start = if start < 0 {
-            (length + start).max(0)
-        } else {
-            start.min(length)
-        };
-        let actual_delete = delete_count.max(0).min(length - actual_start);
-        if actual_delete == 0 && inserted.is_empty() {
-            return Ok(Vec::new());
-        }
-        let outcome =
-            (discard_removed && actual_delete > 0).then_some(InboxSpliceOutcome::Expected);
-        let removed: Vec<UserMessage> = queue
-            .iter()
-            .skip(actual_start as usize)
-            .take(actual_delete as usize)
-            .cloned()
-            .collect();
-        let inserted_for_emit = inserted.clone();
-        self.session
-            .append(
-                dsh_protocol::events::SessionEventKind::AgentInboxSpliced(AgentInboxSplicedData {
-                    target,
-                    start: actual_start,
-                    removed_count: (actual_delete != 0).then_some(actual_delete),
-                    inserted,
-                    outcome,
-                }),
-                None,
-                None,
-            )
+        let committed = self
+            .session
+            .append_from_state(|state| {
+                let queue = match target {
+                    InboxTarget::NextTurn => &state.inbox.queues.next_turn,
+                    InboxTarget::NextStep => &state.inbox.queues.next_step,
+                };
+                let length = queue.len() as i64;
+                let actual_start = if start < 0 {
+                    (length + start).max(0)
+                } else {
+                    start.min(length)
+                };
+                let actual_delete = delete_count.max(0).min(length - actual_start);
+                if actual_delete == 0 && inserted.is_empty() {
+                    return None;
+                }
+                let outcome =
+                    (discard_removed && actual_delete > 0).then_some(InboxSpliceOutcome::Expected);
+                let removed: Vec<UserMessage> = queue
+                    .iter()
+                    .skip(actual_start as usize)
+                    .take(actual_delete as usize)
+                    .cloned()
+                    .collect();
+                let event = dsh_protocol::events::SessionEventKind::AgentInboxSpliced(
+                    AgentInboxSplicedData {
+                        target,
+                        start: actual_start,
+                        removed_count: (actual_delete != 0).then_some(actual_delete),
+                        inserted: inserted.clone(),
+                        outcome,
+                    },
+                );
+                Some((event, removed))
+            })
             .await?;
+        let Some(removed) = committed else {
+            return Ok(Vec::new());
+        };
         if discard_removed {
-            for message in removed.clone() {
-                self.emit_discarded(message).await;
+            for message in &removed {
+                self.emit_discarded(message.clone()).await;
             }
         }
-        for message in inserted_for_emit {
+        for message in inserted {
             self.emit_inserted(message).await;
         }
         Ok(removed)

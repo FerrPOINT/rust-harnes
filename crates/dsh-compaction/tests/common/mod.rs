@@ -131,7 +131,7 @@ pub fn load_events(path: &Path) -> Vec<SessionEvent> {
                 .unwrap_or_else(|error| panic!("{}:{}: {error}", path.display(), index + 1))
             {
                 SessionRecord::Event(event) => Some(*event),
-                SessionRecord::Header(_) | SessionRecord::Plugin(_) => None,
+                SessionRecord::Header(_) | SessionRecord::Extension(_) => None,
             }
         })
         .collect()

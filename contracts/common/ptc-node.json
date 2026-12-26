@@ -1,0 +1,385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/common/ptc-node.json",
+  "title": "Node PTC control protocol v2",
+  "description": "Newline-delimited UTF-8 JSON on the inherited control stream. The host checks readiness before sending one program. Each binding and run response echoes its request ID.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "t": {
+          "const": "q"
+        },
+        "m": {
+          "const": "ready"
+        },
+        "a": {
+          "type": "array",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": 2
+            }
+          ]
+        }
+      },
+      "required": [
+        "t",
+        "m",
+        "a"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "t": {
+          "const": "q"
+        },
+        "m": {
+          "const": "run"
+        },
+        "a": {
+          "type": "array",
+          "items": false,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/$defs/Program"
+            }
+          ]
+        },
+        "i": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "t",
+        "m",
+        "a",
+        "i"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "t": {
+          "const": "q"
+        },
+        "m": {
+          "const": "invoke"
+        },
+        "a": {
+          "type": "array",
+          "items": false,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/$defs/JsonWire"
+            }
+          ]
+        },
+        "i": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "t",
+        "m",
+        "a",
+        "i"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "t": {
+          "const": "q"
+        },
+        "m": {
+          "const": "log"
+        },
+        "a": {
+          "type": "array",
+          "items": false,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "t",
+        "m",
+        "a"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "t": {
+          "const": "q"
+        },
+        "m": {
+          "const": "outputLimit"
+        },
+        "a": {
+          "type": "array",
+          "items": false,
+          "minItems": 0
+        }
+      },
+      "required": [
+        "t",
+        "m",
+        "a"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "t": {
+          "const": "s"
+        },
+        "i": {
+          "type": "string",
+          "minLength": 1
+        },
+        "r": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JsonWire"
+            },
+            {
+              "$ref": "#/$defs/ProgramResult"
+            }
+          ]
+        }
+      },
+      "required": [
+        "t",
+        "i",
+        "r"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "t": {
+          "const": "s"
+        },
+        "i": {
+          "type": "string",
+          "minLength": 1
+        },
+        "e": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "t",
+        "i",
+        "e"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "Program": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "programFormat": {
+          "enum": [
+            "function-body",
+            "script",
+            "repl"
+          ]
+        },
+        "retainsState": {
+          "type": "boolean"
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Namespace"
+          }
+        },
+        "maxOutputBytes": {
+          "type": "integer",
+          "minimum": 4
+        }
+      },
+      "required": [
+        "code",
+        "retainsState",
+        "namespaces",
+        "maxOutputBytes"
+      ],
+      "additionalProperties": false
+    },
+    "Namespace": {
+      "type": "object",
+      "properties": {
+        "global": {
+          "type": "string",
+          "minLength": 1
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "errorClass": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "memberNameProperty": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "name",
+            "memberNameProperty"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "global",
+        "names"
+      ],
+      "additionalProperties": false
+    },
+    "JsonWire": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "type": [
+              "null",
+              "boolean",
+              "number",
+              "string"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "array"
+              },
+              "length": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "kind",
+              "length"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "object"
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "kind",
+              "keys"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "description": "Preorder traversal. Each container marker is followed by one complete value per element or object key. The host checks shape, number fidelity and its JSON nesting limit."
+    },
+    "ProgramResult": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/JsonWire"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "exception",
+                "invalid-output",
+                "output-limit"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "value",
+          "error"
+        ]
+      }
+    }
+  }
+}

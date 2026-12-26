@@ -6,33 +6,39 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use dsh_compaction::{BasicCompactionConfig, ResolvedConfig, resolve_config};
 use dsh_llm::error::{LlmError, codes};
 use dsh_llm::provider::{ChunkStream, LlmProvider, LlmRequest, PreparedLlmCall};
+use dsh_protocol::command::NativeCommand;
 use dsh_protocol::events::{
     AssistantAttemptData, AssistantMessageData, DeveloperMessageData, EpochHeader, InboxTarget,
     ModelSelectionData, RequestContextData, RequestHeaderData, RequestHeaderReason, StepEndData,
     StepStartData, SurfaceOp, SurfaceOpReplace, SystemMessageData, TurnEndCancelCause, TurnEndData,
     TurnEndReason, TurnStartData,
 };
-use dsh_protocol::ids::{MessageId, ReasoningEffortId};
-use dsh_protocol::llm::{FinishReason, LlmCallConfig, LlmFailure, ToolSchema};
+use dsh_protocol::ids::{CommandId, MessageId, ReasoningEffortId};
+use dsh_protocol::jsonrpc::CommandExecution;
+use dsh_protocol::llm::{FinishReason, LlmCallConfig, LlmFailure, StreamChunk, ToolSchema};
 use dsh_protocol::message::{
     AssistantMessage, AssistantRole, ContentBlock, DeveloperMessage, DeveloperRole, MessageSource,
     ModelMessageSource, ModelSourceKind, UserMessage,
 };
-use dsh_tools::{ScopeId, ToolPipeline, ToolRegistry, ToolStep};
+use dsh_tools::{Registration, ScopeId, ToolPipeline, ToolRegistry, ToolStep};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::attempt::AssistantStreamAttempt;
 use crate::batch::{
     BatchLog, DEFAULT_MAX_PARALLEL_TOOL_CALLS, ToolBatchCall, ToolBatchInput, execute_tool_batch,
 };
+use crate::compaction::{CompactionReceipt, Compactor};
 use crate::error::LoopError;
 use crate::events::{
     ActivityCancel, AgentChannels, AgentCreatedEvent, AgentErrorEvent, AgentStatus,
     AgentStatusEvent, PreStepArgs, PreStepDecision, RequestArgs, RequestErrorArgs,
     TurnStoppingEvent,
 };
+use crate::image_offload;
 use crate::inbox::{ReactLoopInbox, SPLICE_END};
 use crate::model::AgentModel;
 use crate::prompt::{
@@ -42,7 +48,7 @@ use crate::prompt::{
 use crate::repair::ToolCallRecovery;
 use crate::retry::{RandomSource, install_llm_retry};
 use crate::runtime_context::project_runtime_context;
-use crate::session::{LoopSession, canonical_header, header_equals};
+use crate::session::{LoopSession, canonical_header, header_equals, is_goal_round};
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -77,11 +83,14 @@ impl Default for AgentLoopConfig {
 /// The factory: providers, tool registry, prompt seam, and configuration
 /// shared by every agent it creates (`AgentLoop` service, without the Cordis
 /// plugin wrapper).
+#[derive(Clone)]
 pub struct AgentLoop {
     providers: HashMap<String, Arc<dyn LlmProvider>>,
     registry: ToolRegistry,
     prompt: Arc<dyn SystemPromptService>,
     config: AgentLoopConfig,
+    compaction: BasicCompactionConfig,
+    attachments: Option<dsh_attachment::AttachmentStore>,
     random: RandomSource,
 }
 
@@ -93,6 +102,8 @@ impl AgentLoop {
             registry,
             prompt,
             config: AgentLoopConfig::default(),
+            compaction: BasicCompactionConfig::default(),
+            attachments: None,
             random: default_random(),
         }
     }
@@ -104,9 +115,26 @@ impl AgentLoop {
         self
     }
 
+    /// Tool registrations are scoped within this factory's registry.
+    pub fn registry(&self) -> &ToolRegistry {
+        &self.registry
+    }
+
     /// Override the loop configuration.
     pub fn with_config(mut self, config: AgentLoopConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    /// Set the model-specific pressure and summary policy.
+    pub fn with_compaction(mut self, config: BasicCompactionConfig) -> Self {
+        self.compaction = config;
+        self
+    }
+
+    /// Resolve file handles against the profile's durable object store.
+    pub fn with_attachments(mut self, attachments: dsh_attachment::AttachmentStore) -> Self {
+        self.attachments = Some(attachments);
         self
     }
 
@@ -124,6 +152,17 @@ impl AgentLoop {
         session: LoopSession,
         options: AgentOptions,
     ) -> Result<Agent, LoopError> {
+        self.create_with_prompt(session, options, Arc::clone(&self.prompt))
+            .await
+    }
+
+    /// Create an isolated agent using the same providers and execution policy.
+    pub async fn create_with_prompt(
+        &self,
+        session: LoopSession,
+        options: AgentOptions,
+        prompt: Arc<dyn SystemPromptService>,
+    ) -> Result<Agent, LoopError> {
         if let Some(max_tokens) = options.max_tokens
             && (max_tokens <= 0 || max_tokens > MAX_SAFE_INTEGER)
         {
@@ -132,6 +171,7 @@ impl AgentLoop {
             )));
         }
         let channels = AgentChannels::new();
+        let compaction = resolve_config(&self.compaction)?;
         let retry_guard = install_llm_retry(&channels, Arc::clone(&self.random));
         let scope = self
             .registry
@@ -139,6 +179,7 @@ impl AgentLoop {
             .map_err(|error| LoopError::composition(error.to_string()))?;
         let inbox = ReactLoopInbox::new(session.clone(), channels.clone());
         inbox.restore_interrupted().await?;
+        let last_turn = session.last_turn().await;
         let model = AgentModel::new(
             session.clone(),
             options.provider.clone(),
@@ -153,11 +194,12 @@ impl AgentLoop {
             options: options.clone(),
             providers: self.providers.clone(),
             registry: self.registry.clone(),
-            prompt: Arc::clone(&self.prompt),
+            prompt,
             config: self.config,
+            compaction,
+            attachments: self.attachments.clone(),
             scope,
-            phase: Mutex::new(Phase::Idle { last_turn: 0 }),
-            activity: Mutex::new(None),
+            phase: Mutex::new(Phase::Idle { last_turn }),
             disposed: AtomicBool::new(false),
             request_header_logged: AtomicBool::new(false),
             request_surface_generation: AtomicU64::new(0),
@@ -171,7 +213,9 @@ impl AgentLoop {
                 session_id: inner.session.id().await,
             })
             .await?;
-        Ok(Agent { inner })
+        let agent = Agent { inner };
+        agent.inner.prompt.attach_agent(&agent).await;
+        Ok(agent)
     }
 }
 
@@ -223,6 +267,7 @@ fn failure_of(error: &LoopError) -> LlmFailure {
 
 struct RunningState {
     cancel: Arc<ActivityCancel>,
+    done: watch::Sender<bool>,
     turn: i64,
     step: i64,
     wake_requested: bool,
@@ -234,10 +279,28 @@ enum Phase {
     },
     Maintenance {
         cancel: Arc<ActivityCancel>,
+        done: watch::Sender<bool>,
         last_turn: i64,
         wake_requested: bool,
     },
     Running(RunningState),
+}
+
+impl Phase {
+    fn status(&self) -> AgentStatus {
+        match self {
+            Self::Running(_) => AgentStatus::Running,
+            _ => AgentStatus::Idle,
+        }
+    }
+
+    fn completion(&self) -> Option<&watch::Sender<bool>> {
+        match self {
+            Self::Running(state) => Some(&state.done),
+            Self::Maintenance { done, .. } => Some(done),
+            Self::Idle { .. } => None,
+        }
+    }
 }
 
 struct AgentInner {
@@ -250,10 +313,10 @@ struct AgentInner {
     registry: ToolRegistry,
     prompt: Arc<dyn SystemPromptService>,
     config: AgentLoopConfig,
+    compaction: ResolvedConfig,
+    attachments: Option<dsh_attachment::AttachmentStore>,
     scope: ScopeId,
     phase: Mutex<Phase>,
-    /// Completion signal of the current activity (`activityDone`).
-    activity: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     disposed: AtomicBool,
     request_header_logged: AtomicBool,
     request_surface_generation: AtomicU64,
@@ -267,8 +330,8 @@ struct PreparedStepEnter {
     messages: Vec<UserMessage>,
     starts_request_series: bool,
     assembly: Arc<dyn PromptAssembly>,
-    selection: ModelSelectionData,
-    tool_step: Arc<ToolStep>,
+    input: AssembleInput,
+    _tool_registrations: Vec<Registration>,
 }
 
 enum PreparedStep {
@@ -290,6 +353,15 @@ struct PreparedRequest {
 }
 
 impl AgentInner {
+    fn compactor(&self) -> Compactor<'_> {
+        Compactor {
+            session: &self.session,
+            config: &self.compaction,
+            providers: &self.providers,
+            attachments: self.attachments.as_ref(),
+        }
+    }
+
     fn cancel_of(&self) -> Option<Arc<ActivityCancel>> {
         let phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
         match &*phase {
@@ -341,14 +413,13 @@ impl AgentInner {
     }
 
     /// Commit a phase and publish its externally visible status transition.
-    fn set_phase(&self, next: Phase) {
-        let previous = self.status_of();
-        {
-            let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
-            *phase = next;
+    fn set_phase(&self, phase: &mut Phase, next: Phase) {
+        let status = next.status();
+        let previous = std::mem::replace(phase, next);
+        if let Some(done) = previous.completion() {
+            done.send_replace(true);
         }
-        let status = self.status_of();
-        if status != previous {
+        if status != previous.status() {
             let channels = self.channels.clone();
             tokio::spawn(async move {
                 let event = AgentStatusEvent { status };
@@ -362,38 +433,21 @@ impl AgentInner {
     }
 
     fn status_of(&self) -> AgentStatus {
-        let phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
-        match &*phase {
-            Phase::Running(_) => AgentStatus::Running,
-            _ => AgentStatus::Idle,
-        }
-    }
-
-    fn begin_activity(&self) {
-        let (sender, _) = tokio::sync::watch::channel(false);
-        *self.activity.lock().unwrap_or_else(|p| p.into_inner()) = Some(sender);
-    }
-
-    fn complete_activity(&self) {
-        if let Some(sender) = self
-            .activity
+        self.phase
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .take()
-        {
-            let _ = sender.send(true);
-        }
+            .status()
     }
 
     /// Start one driver, or latch its wake behind maintenance or an aborted
     /// activity (`wakeDriver`).
     fn wake_driver(self: &Arc<Self>, wake_after_abort: bool) {
-        if self.disposed.load(Ordering::Acquire) {
-            return;
-        }
-        let last_turn = {
+        {
             let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
-            match &mut *phase {
+            if self.disposed.load(Ordering::Acquire) {
+                return;
+            }
+            let last_turn = match &mut *phase {
                 Phase::Idle { last_turn } => *last_turn,
                 Phase::Maintenance {
                     cancel,
@@ -412,15 +466,18 @@ impl AgentInner {
                     }
                     return;
                 }
-            }
-        };
-        self.begin_activity();
-        self.set_phase(Phase::Running(RunningState {
-            cancel: Arc::new(ActivityCancel::new()),
-            turn: last_turn,
-            step: 0,
-            wake_requested: false,
-        }));
+            };
+            self.set_phase(
+                &mut phase,
+                Phase::Running(RunningState {
+                    cancel: Arc::new(ActivityCancel::new()),
+                    done: watch::channel(false).0,
+                    turn: last_turn,
+                    step: 0,
+                    wake_requested: false,
+                }),
+            );
+        }
         let inner = Arc::clone(self);
         tokio::spawn(async move { inner.kick().await });
     }
@@ -428,22 +485,34 @@ impl AgentInner {
     /// The driver loop (`kick`): failures are reported at their boundary and
     /// contained here.
     async fn kick(self: Arc<Self>) {
-        while let Ok(true) = self.turn().await {}
+        loop {
+            match self.turn().await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    if !matches!(error, LoopError::Aborted) {
+                        self.session.disarm_goal().await;
+                    }
+                    break;
+                }
+            }
+        }
         let wake_requested = {
-            let phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
+            let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
             match &*phase {
                 Phase::Running(state) => {
                     let last_turn = state.turn;
                     let wake = state.wake_requested;
-                    drop(phase);
-                    self.set_phase(Phase::Idle { last_turn });
+                    self.set_phase(&mut phase, Phase::Idle { last_turn });
                     wake
                 }
                 _ => false,
             }
         };
-        self.complete_activity();
-        if wake_requested && self.inbox.has_pending().await {
+        if wake_requested
+            && (self.inbox.has_pending().await
+                || self.session.goal().await.is_some_and(|goal| goal.armed()))
+        {
             self.wake_driver(false);
         }
     }
@@ -512,7 +581,7 @@ impl AgentInner {
         if matches!(flow, TurnFlow::Stop) {
             return Ok(false);
         }
-        if !self.inbox.has_pending().await {
+        if !self.inbox.has_pending().await && !self.session.can_drive_goal().await? {
             return Ok(false);
         }
         {
@@ -533,11 +602,17 @@ impl AgentInner {
         turn: i64,
         reason: Option<TurnEndReason>,
     ) -> Result<(), LoopError> {
-        let reason = reason.unwrap_or(TurnEndReason::Completed);
+        let terminal = TurnEndData {
+            turn,
+            reason: reason.unwrap_or(TurnEndReason::Completed),
+        };
+        if let Err(error) = self.channels.turn_ending.dispatch(&terminal).await {
+            self.report_error(&error).await;
+        }
         if let Err(error) = self
             .session
             .append(
-                dsh_protocol::events::SessionEventKind::TurnEnd(TurnEndData { turn, reason }),
+                dsh_protocol::events::SessionEventKind::TurnEnd(terminal),
                 None,
                 None,
             )
@@ -575,7 +650,7 @@ impl AgentInner {
             let (_, current_step) = self.position();
             if current_step == 0 && decision.messages.is_empty() {
                 *turn_ends = Some(TurnEndReason::Completed);
-                return Ok(TurnFlow::Stop);
+                return Ok(TurnFlow::Broke);
             }
             self.throw_if_aborted()?;
             self.session
@@ -694,7 +769,13 @@ impl AgentInner {
                 "agent \"{session_id}\": pre-step outside running phase"
             )));
         };
-        let claimed = self.inbox.claim(target, turn).await?;
+        self.throw_if_aborted()?;
+        let plan_notice = self.session.apply_plan_selection().await?;
+        let mut claimed = self.inbox.claim(target, turn).await?;
+        if target == InboxTarget::NextTurn && claimed.is_empty() {
+            claimed.extend(self.session.goal_round().await);
+        }
+        claimed.extend(plan_notice);
         let selection = match self.model.current().await {
             Some(selection) => selection,
             None => {
@@ -705,20 +786,49 @@ impl AgentInner {
                 )));
             }
         };
-        let tool_step = Arc::new(
-            ToolStep::capture(&self.registry, self.scope)
-                .map_err(|error| LoopError::composition(error.to_string()))?,
-        );
-        let assembly = self
+        if let Err(error) = self.compactor().pressure(turn, &cancel.llm).await {
+            if matches!(
+                error,
+                LoopError::Aborted | LoopError::Session(_) | LoopError::Projection(_)
+            ) {
+                return Err(error);
+            }
+            tracing::warn!(%error, "step compaction failed; continuing the turn");
+        }
+        self.throw_if_aborted()?;
+        let accepts_images = self
+            .providers
+            .get(&selection.provider)
+            .is_some_and(|provider| provider.supports_image_input(&selection.model));
+        let bindings = self
             .prompt
-            .assemble(&AssembleInput {
-                session: self.session.clone(),
-                agent_scope: self.scope,
-                model_selection: selection.clone(),
-                tool_step: Arc::clone(&tool_step),
-                signal: cancel.llm.clone(),
-            })
+            .bind_step_tools(
+                &self.session,
+                &self.registry,
+                self.scope,
+                &selection.model,
+                accepts_images,
+            )
             .await?;
+        let tool_step = ToolStep::capture(&self.registry, self.scope)
+            .map(|step| {
+                step.with_image_input(&selection.model, accepts_images, self.attachments.as_ref())
+            })
+            .and_then(|step| match bindings.program {
+                Some(program) => step.with_program(program),
+                None => Ok(step),
+            })
+            .map(Arc::new)
+            .map_err(|error| LoopError::composition(error.to_string()))?;
+        let input = AssembleInput {
+            session: self.session.clone(),
+            agent_scope: self.scope,
+            model_selection: selection.clone(),
+            tool_step: Arc::clone(&tool_step),
+            workspace: bindings.workspace,
+            signal: cancel.llm.clone(),
+        };
+        let assembly = self.prompt.assemble(&input).await?;
         self.throw_if_aborted()?;
         let mut args = PreStepArgs {
             session: self.session.clone(),
@@ -736,19 +846,13 @@ impl AgentInner {
             .dispatch(&mut args, move |args: &mut PreStepArgs| {
                 let session = terminal_session.clone();
                 let assembly = Arc::clone(&terminal_assembly);
-                let claimed = std::mem::take(&mut args.messages);
+                let mut messages = std::mem::take(&mut args.messages);
                 Box::pin(async move {
                     let sections = render_context_sections(assembly.as_ref());
                     let retained = session.state().await.runtime_context;
-                    let context = project_runtime_context(&retained, &sections);
-                    let messages = match context {
-                        Some(context) => {
-                            let mut messages = claimed;
-                            messages.push(context);
-                            messages
-                        }
-                        None => claimed,
-                    };
+                    if let Some(context) = project_runtime_context(&retained, &sections) {
+                        messages.push(context);
+                    }
                     Ok(PreStepDecision::Enter {
                         messages,
                         starts_request_series: false,
@@ -766,8 +870,8 @@ impl AgentInner {
                 messages,
                 starts_request_series,
                 assembly,
-                selection,
-                tool_step,
+                input,
+                _tool_registrations: bindings.registrations,
             }))),
         }
     }
@@ -778,10 +882,37 @@ impl AgentInner {
         let (turn, step) = self.position();
         let session_id = self.session.id().await;
         let mut first_attempt = true;
+        let mut overflow_retries = 0;
+        let mut refresh_guidance = false;
         loop {
             let prepared = self
-                .prepare_request(turn, step, &decision.selection)
+                .prepare_request(turn, step, &decision.input.model_selection)
                 .await?;
+            if first_attempt && let Some((_, call)) = &prepared.call {
+                self.compactor()
+                    .model_switch(
+                        call,
+                        decision.assembly.tools(),
+                        turn,
+                        &decision.input.signal,
+                    )
+                    .await?;
+            }
+            let guidance = if first_attempt || refresh_guidance {
+                let accepted = if first_attempt {
+                    decision.messages.as_slice()
+                } else {
+                    &[]
+                };
+                tokio::select! {
+                    biased;
+                    _ = decision.input.signal.cancelled() => return Err(LoopError::Aborted),
+                    additional = self.prompt.step_messages(&decision.input, accepted) => additional?,
+                }
+            } else {
+                Vec::new()
+            };
+            refresh_guidance = false;
             // `refreshContext` deviation: the accepted assembly is reused
             // (providers are not re-evaluated per attempt in this port).
             let sections = render_context_sections(decision.assembly.as_ref());
@@ -849,6 +980,10 @@ impl AgentInner {
                                 .await?;
                             context_admitted = true;
                         }
+                    } else if is_goal_round(message) {
+                        if !self.session.admit_goal_round(message).await? {
+                            return Ok(Some(TurnEndReason::Interrupted));
+                        }
                     } else {
                         self.session
                             .append(
@@ -868,6 +1003,15 @@ impl AgentInner {
                 self.session
                     .append(
                         dsh_protocol::events::SessionEventKind::UserMessage(context.clone()),
+                        Some(SurfaceOp::Append(dsh_protocol::events::AppendOp::Expected)),
+                        None,
+                    )
+                    .await?;
+            }
+            for message in guidance {
+                self.session
+                    .append(
+                        dsh_protocol::events::SessionEventKind::UserMessage(message),
                         Some(SurfaceOp::Append(dsh_protocol::events::AppendOp::Expected)),
                         None,
                     )
@@ -898,15 +1042,15 @@ impl AgentInner {
                 self.session.clock(),
                 self.channels.clone(),
             );
-            match self.stream_attempt(&mut live, prepared, request).await {
-                Ok(()) => {}
+            let provider_failure = match self.stream_attempt(&mut live, prepared, request).await {
+                Ok(failure) => failure,
                 Err(error) => {
                     if !live.ended() {
                         live.abandon().await;
                     }
                     return Err(error);
                 }
-            }
+            };
             let finish = live.finish();
             if let FinishReason::Error { failure } | FinishReason::Aborted { failure } = finish {
                 let event = self
@@ -932,6 +1076,47 @@ impl AgentInner {
                 };
                 live.mark_committed(crate::events::AssistantSettle::Attempt, event.seq)
                     .await;
+                let signal = self
+                    .cancel_of()
+                    .map(|cancel| cancel.llm.clone())
+                    .unwrap_or_default();
+                if let Some(count) = image_offload::required_count(&failure)
+                    && image_offload::commit(
+                        &self.session,
+                        &self.session.state().await.surface,
+                        None,
+                        count,
+                        &signal,
+                    )
+                    .await?
+                {
+                    refresh_guidance = true;
+                    continue;
+                }
+                if failure.code == codes::CONTEXT_WINDOW_EXCEEDED {
+                    match self
+                        .compactor()
+                        .recover_overflow(turn, overflow_retries, &signal)
+                        .await
+                    {
+                        Ok(true) => {
+                            overflow_retries += 1;
+                            refresh_guidance = true;
+                            continue;
+                        }
+                        Ok(false) => {}
+                        Err(
+                            error @ (LoopError::Aborted
+                            | LoopError::Session(_)
+                            | LoopError::Projection(_)),
+                        ) => {
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "overflow compaction failed; preserving the request error")
+                        }
+                    }
+                }
                 let mut args = RequestErrorArgs {
                     session: self.session.clone(),
                     turn,
@@ -939,10 +1124,7 @@ impl AgentInner {
                     provider: config.provider.clone(),
                     failure: failure.clone(),
                     retry_policy,
-                    signal: self
-                        .cancel_of()
-                        .map(|cancel| cancel.llm.clone())
-                        .unwrap_or_default(),
+                    signal,
                 };
                 let action = self
                     .channels
@@ -951,7 +1133,9 @@ impl AgentInner {
                     .await?;
                 self.throw_if_aborted()?;
                 if action.is_none() {
-                    return Err(LoopError::Llm(LlmError::from_failure(failure)));
+                    return Err(LoopError::Llm(
+                        provider_failure.unwrap_or_else(|| LlmError::from_failure(failure)),
+                    ));
                 }
                 continue;
             }
@@ -1028,7 +1212,7 @@ impl AgentInner {
                         .map(|cancel| cancel.tools.clone())
                         .unwrap_or_default(),
                     agent_scope: Some(self.scope),
-                    tool_step: Some(Arc::clone(&decision.tool_step)),
+                    tool_step: Some(Arc::clone(&decision.input.tool_step)),
                     max_parallel: self.config.max_parallel_tool_calls,
                     log: Some(BatchLog {
                         session: self.session.clone(),
@@ -1068,7 +1252,7 @@ impl AgentInner {
         live: &mut AssistantStreamAttempt,
         prepared: PreparedRequest,
         request: LlmRequest,
-    ) -> Result<(), LoopError> {
+    ) -> Result<Option<LlmError>, LoopError> {
         let Some((provider, call)) = prepared.call else {
             // Terminal dispatch still requires an adapter (`NO_ADAPTER`).
             return Err(LoopError::Llm(LlmError::new(
@@ -1083,6 +1267,7 @@ impl AgentInner {
             .cancel_of()
             .map(|cancel| cancel.llm.clone())
             .unwrap_or_default();
+        let call = call.with_session_log(Arc::new(self.session.clone()));
         let mut stream: ChunkStream = provider.stream(call, request, signal.clone());
         self.throw_if_aborted()?;
         live.start().await;
@@ -1093,11 +1278,27 @@ impl AgentInner {
             };
             match item {
                 Ok(chunk) => live.push(chunk).await?,
-                Err(error) => return Err(LoopError::Llm(error)),
+                Err(error) => {
+                    self.throw_if_aborted()?;
+                    let failure = error.failure();
+                    let reason = if error.code() == codes::ABORTED {
+                        FinishReason::Aborted { failure }
+                    } else {
+                        FinishReason::Error { failure }
+                    };
+                    // Adapter iteration errors use the same durable attempt and
+                    // recovery path as failures already expressed as finish chunks.
+                    live.push(StreamChunk::Finish {
+                        reason,
+                        replay_state: None,
+                    })
+                    .await?;
+                    return Ok(Some(error));
+                }
             }
         }
         self.throw_if_aborted()?;
-        Ok(())
+        Ok(None)
     }
 
     /// Resolve request config for the step's selection and bind its adapter
@@ -1356,7 +1557,14 @@ impl AgentInner {
         }
         self.throw_if_aborted()?;
 
-        let messages = self.session.state().await.surface.derive_messages();
+        let mut messages = self.session.state().await.surface.derive_messages();
+        for message in &mut messages {
+            if let std::borrow::Cow::Owned(projected) =
+                dsh_attachment::project_file_handles(message, self.attachments.as_ref())
+            {
+                *message = projected;
+            }
+        }
         Ok(LlmRequest {
             messages,
             system: None,
@@ -1372,6 +1580,17 @@ pub struct Agent {
     inner: Arc<AgentInner>,
 }
 
+/// An observer's handle that neither owns the driver nor revives a disposed agent.
+pub struct WeakAgent(std::sync::Weak<AgentInner>);
+
+impl WeakAgent {
+    /// Obtain the original agent while it is available for input.
+    pub fn upgrade(&self) -> Option<Agent> {
+        let inner = self.0.upgrade()?;
+        (!inner.disposed.load(Ordering::Acquire)).then_some(Agent { inner })
+    }
+}
+
 impl Clone for Agent {
     fn clone(&self) -> Self {
         Self {
@@ -1381,6 +1600,10 @@ impl Clone for Agent {
 }
 
 impl Agent {
+    /// Let a background capability report back without retaining the agent.
+    pub fn downgrade(&self) -> WeakAgent {
+        WeakAgent(Arc::downgrade(&self.inner))
+    }
     /// The driven session.
     pub fn session(&self) -> LoopSession {
         self.inner.session.clone()
@@ -1389,6 +1612,11 @@ impl Agent {
     /// The live channels (`agent/*`).
     pub fn channels(&self) -> &AgentChannels {
         &self.inner.channels
+    }
+
+    /// Registry scope owning this agent's tool executions.
+    pub fn scope(&self) -> ScopeId {
+        self.inner.scope
     }
 
     /// The inbox facade.
@@ -1442,6 +1670,16 @@ impl Agent {
         self.send(message, InboxTarget::NextTurn, true).await
     }
 
+    /// Wake the driver for the input already present in the recovered journal.
+    pub fn wake_pending(&self) {
+        self.inner.wake_driver(false);
+    }
+
+    /// Begin automatic work for the session's armed goal.
+    pub fn wake_goal(&self) {
+        self.inner.wake_driver(true);
+    }
+
     /// Queue input for the next step boundary and wake the driver.
     pub async fn steer(&self, message: UserMessage) -> Result<(), LoopError> {
         self.send(message, InboxTarget::NextStep, true).await
@@ -1459,6 +1697,7 @@ impl Agent {
         cause: TurnEndCancelCause,
         keep_inbox: bool,
     ) -> Result<(), LoopError> {
+        self.inner.session.disarm_goal().await;
         let clear_error = if keep_inbox {
             None
         } else {
@@ -1495,28 +1734,70 @@ impl Agent {
     /// Wait until no activity runs (`whenIdle`).
     pub async fn when_idle(&self) {
         loop {
-            let (idle, sender) = {
-                let phase_idle = matches!(
-                    &*self.inner.phase.lock().unwrap_or_else(|p| p.into_inner()),
-                    Phase::Idle { .. }
-                );
-                let sender = self
-                    .inner
-                    .activity
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone();
-                (phase_idle, sender)
+            let completion = {
+                let phase = self.inner.phase.lock().unwrap_or_else(|p| p.into_inner());
+                phase.completion().map(watch::Sender::subscribe)
             };
-            if idle {
+            let Some(mut receiver) = completion else {
                 return;
-            }
-            let Some(sender) = sender else { return };
-            let mut receiver = sender.subscribe();
+            };
             if *receiver.borrow() {
                 continue;
             }
             let _ = receiver.changed().await;
+        }
+    }
+
+    /// Compact the eligible history of an idle session. The source command
+    /// id links the checkpoint to a command invocation when present.
+    pub async fn compact(
+        &self,
+        source_command_id: Option<CommandId>,
+    ) -> Result<Option<CompactionReceipt>, LoopError> {
+        let inner = Arc::clone(&self.inner);
+        self.run_maintenance(move |cancel| {
+            Box::pin(async move { inner.compactor().manual(source_command_id, &cancel).await })
+        })
+        .await
+    }
+
+    /// Handle the native `/compact` command, including its durable result.
+    pub async fn compact_command(
+        &self,
+        name: &str,
+        has_attachments: bool,
+    ) -> Result<CommandExecution, LoopError> {
+        if has_attachments {
+            return self
+                .inner
+                .session
+                .reject_command(
+                    NativeCommand::Compact,
+                    name,
+                    "",
+                    format!("/{name} does not accept attachments"),
+                )
+                .await;
+        }
+        let command_id = CommandId::new(uuid::Uuid::new_v4().to_string());
+        let id = command_id.clone();
+        let inner = Arc::clone(&self.inner);
+        let command_name = name.to_owned();
+        match self
+            .run_maintenance(move |cancel| {
+                Box::pin(async move {
+                    inner
+                        .compactor()
+                        .command(id, &command_name, Some(&cancel))
+                        .await
+                })
+            })
+            .await
+        {
+            Err(LoopError::MaintenanceBusy(_)) => {
+                self.inner.compactor().command(command_id, name, None).await
+            }
+            result => result,
         }
     }
 
@@ -1525,24 +1806,30 @@ impl Agent {
     where
         F: FnOnce(CancellationToken) -> dsh_events::BoxFuture<'static, Result<T, LoopError>>,
     {
-        let idle = matches!(
-            &*self.inner.phase.lock().unwrap_or_else(|p| p.into_inner()),
-            Phase::Idle { .. }
-        );
-        if !idle {
+        let reservation = {
+            let mut phase = self.inner.phase.lock().unwrap_or_else(|p| p.into_inner());
+            if let Phase::Idle { last_turn } = *phase
+                && !self.inner.disposed.load(Ordering::Acquire)
+            {
+                let cancel = Arc::new(ActivityCancel::new());
+                self.inner.set_phase(
+                    &mut phase,
+                    Phase::Maintenance {
+                        cancel: Arc::clone(&cancel),
+                        done: watch::channel(false).0,
+                        last_turn,
+                        wake_requested: false,
+                    },
+                );
+                Some((cancel, last_turn))
+            } else {
+                None
+            }
+        };
+        let Some((cancel, last_turn)) = reservation else {
             let session_id = self.inner.session.id().await;
-            return Err(LoopError::composition(format!(
-                "agent \"{session_id}\" already has active work"
-            )));
-        }
-        let last_turn = self.inner.position().0;
-        let cancel = Arc::new(ActivityCancel::new());
-        self.inner.begin_activity();
-        self.inner.set_phase(Phase::Maintenance {
-            cancel: Arc::clone(&cancel),
-            last_turn,
-            wake_requested: false,
-        });
+            return Err(LoopError::MaintenanceBusy(session_id));
+        };
         let result = job(cancel.llm.clone()).await;
         let (wake_requested, cause) = {
             let mut phase = self.inner.phase.lock().unwrap_or_else(|p| p.into_inner());
@@ -1554,10 +1841,9 @@ impl Agent {
                 } => (*wake_requested, cancel.cause()),
                 _ => (false, None),
             };
-            *phase = Phase::Idle { last_turn };
+            self.inner.set_phase(&mut phase, Phase::Idle { last_turn });
             (wake, cause)
         };
-        self.inner.complete_activity();
         if cause.as_ref() != Some(&TurnEndCancelCause::Disposed)
             && wake_requested
             && self.inner.inbox.has_pending().await
@@ -1571,10 +1857,11 @@ impl Agent {
     /// the session store handle.
     pub async fn shutdown(&self) -> Result<(), LoopError> {
         self.inner.disposed.store(true, Ordering::Release);
-        self.cancel(TurnEndCancelCause::Disposed, true).await?;
+        let cancelled = self.cancel(TurnEndCancelCause::Disposed, true).await;
         self.when_idle().await;
-        self.inner.session.flush().await?;
-        self.inner.session.close().await?;
-        Ok(())
+        self.inner.prompt.close_agent(self).await;
+        let flushed = self.inner.session.flush().await;
+        let closed = self.inner.session.close().await;
+        cancelled.and(flushed).and(closed)
     }
 }

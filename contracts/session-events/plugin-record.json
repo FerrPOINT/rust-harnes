@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dsh-rs.invalid/contracts/session-events/plugin-record.json",
   "title": "plugin:* record",
-  "description": "Experimental plugin record (PluginRecord — packages/core/session/src/types.ts:537; PluginRecordMap :529; PluginRecordType `plugin:${string}` :521). Plugin records never enter SessionEventMap or KNOWN_SESSION_EVENT_TYPES; the owner validates its own payload. This open variant extends the union beyond the core vocabulary, mirroring the merge-extensible unions in common/. Convention: writers mark them ignorable: true (fixtures do).",
+  "description": "Open plugin record. The current reader preserves explicitly ignorable extensions, including opaque surface metadata, without applying core semantics.",
   "type": "object",
   "properties": {
     "type": {
@@ -22,13 +22,24 @@
     },
     "ignorable": {
       "const": true
+    },
+    "surfaceOp": {
+      "$ref": "../common/json-value.json#/$defs/jsonValue"
+    },
+    "sourceEventSeqs": {
+      "type": "array",
+      "items": {
+        "$ref": "../common/ids.json#/$defs/sessionSeq"
+      },
+      "description": "Logical sequence references. Physical JSONL may range-encode them."
     }
   },
   "required": [
     "type",
     "seq",
     "time",
-    "data"
+    "data",
+    "ignorable"
   ],
   "additionalProperties": false,
   "x-source": "packages/core/session/src/types.ts:521",

@@ -15,6 +15,8 @@ use dsh_tools::ToolFailure;
 pub const MCP_TOOL_ERROR: &str = "MCP_TOOL_ERROR";
 /// The result violates the MCP result shape (`MCP_INVALID_RESULT`).
 pub const MCP_INVALID_RESULT: &str = "MCP_INVALID_RESULT";
+/// The server's tool can only be invoked as an MCP task.
+pub const MCP_UNSUPPORTED_TASK_EXECUTION: &str = "MCP_UNSUPPORTED_TASK_EXECUTION";
 /// The connection closed while a request was in flight (`MCP_CONNECTION_CLOSED`).
 pub const MCP_CONNECTION_CLOSED: &str = "MCP_CONNECTION_CLOSED";
 /// A request exceeded its deadline (`MCP_TIMEOUT`).
@@ -31,6 +33,52 @@ pub const MCP_INSTRUCTIONS_TOO_LARGE: &str = "MCP_INSTRUCTIONS_TOO_LARGE";
 pub const MCP_INVALID_CONFIG: &str = "MCP_INVALID_CONFIG";
 /// The manager knows no server under this name (Rust-side addition).
 pub const MCP_UNKNOWN_SERVER: &str = "MCP_UNKNOWN_SERVER";
+/// A template references an unset or empty credential.
+pub const MCP_CREDENTIAL_NOT_FOUND: &str = "MCP_CREDENTIAL_NOT_FOUND";
+/// A committed OAuth grant needs operator action.
+pub const MCP_AUTHORIZATION_REQUIRED: &str = "MCP_AUTHORIZATION_REQUIRED";
+/// A local or authorization-server operation failed.
+pub const MCP_OAUTH_FAILED: &str = "MCP_OAUTH_FAILED";
+/// The MCP profile has no credential store.
+pub const MCP_CREDENTIALS_UNAVAILABLE: &str = "MCP_CREDENTIALS_UNAVAILABLE";
+
+/// Why the current grant cannot authorize the MCP connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AuthorizationReason {
+    #[error("missing")]
+    Missing,
+    #[error("expired")]
+    Expired,
+    #[error("binding")]
+    Binding,
+    #[error("rejected")]
+    Rejected,
+    #[error("scope")]
+    Scope,
+}
+
+/// OAuth failures contain only local messages and named reasons.
+#[derive(Debug, thiserror::Error)]
+pub enum McpOAuthError {
+    #[error("MCP OAuth requires authorization: {0}")]
+    AuthorizationRequired(AuthorizationReason),
+    #[error("MCP OAuth request failed")]
+    Failed,
+    #[error("MCP OAuth authorization {0}")]
+    Interactive(&'static str),
+    #[error("MCP OAuth requires a profile credential store")]
+    CredentialsUnavailable,
+}
+
+impl McpOAuthError {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::AuthorizationRequired(_) => MCP_AUTHORIZATION_REQUIRED,
+            Self::Failed | Self::Interactive(_) => MCP_OAUTH_FAILED,
+            Self::CredentialsUnavailable => MCP_CREDENTIALS_UNAVAILABLE,
+        }
+    }
+}
 
 /// The `name` of local (non-request) failures, as TS `McpLocalError`.
 pub const MCP_LOCAL_ERROR_NAME: &str = "McpLocalError";
@@ -40,6 +88,9 @@ pub const MCP_TOOL_ERROR_NAME: &str = "McpToolError";
 /// Every failure of the MCP client bridge.
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
+    /// OAuth request or grant validation.
+    #[error(transparent)]
+    OAuth(#[from] McpOAuthError),
     /// `serverName` does not match `[A-Za-z0-9_-]{1,32}`.
     #[error("server name {name:?} must match [A-Za-z0-9_-]{{1,32}}")]
     InvalidServerName {
@@ -55,6 +106,16 @@ pub enum McpError {
         field: String,
         /// Why the value is rejected.
         reason: String,
+    },
+    /// A named transport credential has no usable value.
+    #[error("MCP server {server:?}: credential {reference:?} is not configured for {field}")]
+    CredentialNotFound {
+        /// Server name.
+        server: String,
+        /// Field that referenced the credential.
+        field: String,
+        /// Operator-selected credential reference.
+        reference: String,
     },
     /// Two live servers claim one `serverName`.
     #[error("server name {name:?} is already in use by another MCP server instance")]
@@ -87,6 +148,28 @@ pub enum McpError {
         server: String,
         /// The interrupted operation.
         operation: String,
+    },
+    /// A stateful server refused this request before admitting it to execution.
+    #[error(
+        "MCP server {server:?} refused {operation}: the session expired and this request did not run"
+    )]
+    SessionExpired {
+        /// Server name.
+        server: String,
+        /// The refused operation.
+        operation: String,
+    },
+    /// A correlated HTTP 400 rejected the tool call before execution.
+    #[error(
+        "MCP {operation} on server {server:?} failed: HTTP 400 HeaderMismatch (-32020): {message}"
+    )]
+    HeaderMismatch {
+        /// Server name.
+        server: String,
+        /// The refused operation.
+        operation: String,
+        /// Diagnostic from the peer.
+        message: String,
     },
     /// The request exceeded its deadline; its outcome is unknown.
     #[error("MCP {operation} on server {server:?} timed out after {timeout_ms} ms")]
@@ -169,6 +252,14 @@ pub enum McpError {
         /// What is wrong with the result.
         reason: String,
     },
+    /// The tool requires task-based execution, which the harness does not offer.
+    #[error("tool {tool:?} on server {server:?} requires task-based execution")]
+    UnsupportedTaskExecution {
+        /// Server name.
+        server: String,
+        /// The upstream tool name.
+        tool: String,
+    },
 }
 
 impl McpError {
@@ -176,19 +267,24 @@ impl McpError {
     pub fn error_name(&self) -> &'static str {
         match self {
             Self::InvalidServerName { .. }
+            | Self::OAuth(_)
             | Self::InvalidConfig { .. }
+            | Self::CredentialNotFound { .. }
             | Self::DuplicateServerName { .. }
             | Self::UnknownServer { .. }
             | Self::InstructionsTooLarge { .. }
             | Self::ToolRegistrationFailed { .. } => MCP_LOCAL_ERROR_NAME,
             Self::Unavailable { .. }
+            | Self::SessionExpired { .. }
+            | Self::HeaderMismatch { .. }
             | Self::ConnectionClosed { .. }
             | Self::Timeout { .. }
             | Self::Http { .. }
             | Self::Rpc { .. }
             | Self::Protocol { .. }
             | Self::ToolFailed { .. }
-            | Self::InvalidResult { .. } => MCP_TOOL_ERROR_NAME,
+            | Self::InvalidResult { .. }
+            | Self::UnsupportedTaskExecution { .. } => MCP_TOOL_ERROR_NAME,
         }
     }
 
@@ -199,14 +295,20 @@ impl McpError {
             | Self::InvalidConfig { .. }
             | Self::DuplicateServerName { .. } => MCP_INVALID_CONFIG,
             Self::UnknownServer { .. } => MCP_UNKNOWN_SERVER,
-            Self::Unavailable { .. } => MCP_SERVER_UNAVAILABLE,
+            Self::OAuth(error) => error.code(),
+            Self::CredentialNotFound { .. } => MCP_CREDENTIAL_NOT_FOUND,
+            Self::Unavailable { .. } | Self::SessionExpired { .. } => MCP_SERVER_UNAVAILABLE,
             Self::ConnectionClosed { .. } => MCP_CONNECTION_CLOSED,
             Self::Timeout { .. } => MCP_TIMEOUT,
-            Self::Http { .. } | Self::Rpc { .. } | Self::Protocol { .. } => MCP_REQUEST_FAILED,
+            Self::Http { .. }
+            | Self::Rpc { .. }
+            | Self::HeaderMismatch { .. }
+            | Self::Protocol { .. } => MCP_REQUEST_FAILED,
             Self::InstructionsTooLarge { .. } => MCP_INSTRUCTIONS_TOO_LARGE,
             Self::ToolRegistrationFailed { .. } => MCP_TOOL_REGISTRATION_FAILED,
             Self::ToolFailed { .. } => MCP_TOOL_ERROR,
             Self::InvalidResult { .. } => MCP_INVALID_RESULT,
+            Self::UnsupportedTaskExecution { .. } => MCP_UNSUPPORTED_TASK_EXECUTION,
         }
     }
 
@@ -219,7 +321,12 @@ impl McpError {
             ToolErrorInfo {
                 name: self.error_name().to_string(),
                 code: self.code().to_string(),
-                reason: None,
+                reason: match self {
+                    Self::OAuth(McpOAuthError::AuthorizationRequired(reason)) => {
+                        Some(reason.to_string())
+                    }
+                    _ => None,
+                },
             },
         )
     }

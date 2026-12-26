@@ -98,4 +98,17 @@ impl AgentModel {
         }
         Ok(())
     }
+
+    /// Apply a launcher's configured route, retaining a recorded effort only
+    /// when the provider and model both agree and the launcher omits it.
+    pub async fn select_route(&self, mut selection: ModelSelectionData) -> Result<(), LoopError> {
+        if selection.reasoning_effort.is_none()
+            && let Some(previous) = self.current().await
+            && previous.provider == selection.provider
+            && previous.model == selection.model
+        {
+            selection.reasoning_effort = previous.reasoning_effort;
+        }
+        self.select(selection).await
+    }
 }

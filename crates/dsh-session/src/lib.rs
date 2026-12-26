@@ -21,18 +21,26 @@
 //! [`MigrationError`] for format-chain refusals, and
 //! [`projection::ProjectionError`] for fold refusals.
 
+mod catalog;
 pub mod error;
+mod import;
 pub mod jsonl;
 pub mod migration;
 pub mod projection;
 pub mod sqlite;
 pub mod store;
+mod subagents;
 
+pub use catalog::{DEFAULT_SESSIONS_DIR, default_sessions_dir, profile_sessions_dir};
 pub use error::{MigrationError, SessionError};
+pub use import::{ImportReceipt, RecoveredTail, import_jsonl_catalog};
 pub use jsonl::JsonlStore;
 pub use migration::{CURRENT_FORMAT_VERSION, StoredLog, load_jsonl_log};
 pub use sqlite::SqliteStore;
 pub use store::{
     CreateOptions, FormatStatus, LocationKind, ParentSource, SessionAccess, SessionHandle,
     SessionLocation, SessionSnapshot, SessionStore,
+};
+pub use subagents::{
+    BranchDiagnostic, SubagentBranch, list_subagent_descendants, valid_subagent_name,
 };

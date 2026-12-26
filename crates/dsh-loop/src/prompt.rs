@@ -8,15 +8,16 @@ use dsh_protocol::ids::{MessageId, SessionSeq};
 use dsh_protocol::llm::ToolSchema;
 use dsh_protocol::message::{
     ContentBlock, SystemMessage, SystemPromptSectionState, SystemPromptSource,
-    SystemPromptSourceKind, SystemRole,
+    SystemPromptSourceKind, SystemRole, UserMessage,
 };
-use dsh_tools::{ScopeId, ToolStep};
+use dsh_tools::{Registration, ScopeId, ToolRegistry, ToolStep};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use crate::driver::Agent;
 use crate::error::LoopError;
 use crate::runtime_context::ContextSnapshotSection;
-use crate::session::LoopSession;
+use crate::session::{LoopSession, Workspace};
 
 /// One effective instruction contribution of one assembly, rendered and
 /// trimmed (`RenderedSection`).
@@ -225,8 +226,21 @@ pub struct AssembleInput {
     pub model_selection: dsh_protocol::events::ModelSelectionData,
     /// The step's captured tool declarations.
     pub tool_step: std::sync::Arc<ToolStep>,
+    /// Workspace and file policy captured with the step's tool bindings.
+    pub workspace: Option<Workspace>,
     /// Cancellation of the owning activity.
     pub signal: CancellationToken,
+}
+
+/// Scoped registrations owned by one model step and its tool batch.
+#[derive(Default)]
+pub struct StepToolBindings {
+    /// Workspace and file policy shared by the tools and the prompt.
+    pub workspace: Option<Workspace>,
+    /// Registrations retained until the step and its tool calls settle.
+    pub registrations: Vec<Registration>,
+    /// The reserved program root selected by the profile for this step.
+    pub program: Option<std::sync::Arc<dyn dsh_tools::Tool>>,
 }
 
 /// The system-prompt service seam (`SystemPrompt`): builds the assembly one
@@ -234,6 +248,34 @@ pub struct AssembleInput {
 /// providers per attempt; this port reuses the accepted assembly (see README).
 #[async_trait]
 pub trait SystemPromptService: Send + Sync {
+    /// Bind capabilities owned by the newly created agent.
+    async fn attach_agent(&self, _agent: &Agent) {}
+
+    /// Drain those capabilities before the session writer is closed.
+    async fn close_agent(&self, _agent: &Agent) {}
+
+    /// Build model-visible messages from the admitted input and captured bindings.
+    async fn step_messages(
+        &self,
+        _input: &AssembleInput,
+        _messages: &[UserMessage],
+    ) -> Result<Vec<UserMessage>, LoopError> {
+        Ok(Vec::new())
+    }
+
+    /// Bind tools that depend on the session's current environment before
+    /// the driver captures the declarations for this step.
+    async fn bind_step_tools(
+        &self,
+        _session: &LoopSession,
+        _registry: &ToolRegistry,
+        _agent_scope: ScopeId,
+        _model: &str,
+        _accepts_images: bool,
+    ) -> Result<StepToolBindings, LoopError> {
+        Ok(StepToolBindings::default())
+    }
+
     /// Assemble the step's prompt inputs.
     async fn assemble(
         &self,

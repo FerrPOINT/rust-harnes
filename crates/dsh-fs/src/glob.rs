@@ -138,7 +138,8 @@ fn collect_hits(
     search_root: &crate::policy::ResolvedTarget,
     matcher: &globset::GlobMatcher,
 ) -> Result<Vec<GlobHit>, SearchError> {
-    let metadata = std::fs::metadata(&search_root.absolute).map_err(|error| {
+    let workspace = &ctx.policy.dir;
+    let metadata = workspace.metadata(&search_root.relative).map_err(|error| {
         SearchError::Failed(format!(
             "glob could not search \"{}\": {error}",
             search_root.display
@@ -151,9 +152,9 @@ fn collect_hits(
         )));
     }
     let mut hits = Vec::new();
-    let mut stack = vec![search_root.absolute.clone()];
+    let mut stack = vec![search_root.relative.clone()];
     while let Some(directory) = stack.pop() {
-        let entries = match std::fs::read_dir(&directory) {
+        let entries = match workspace.read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) => {
                 tracing::warn!("glob skipped {}: {error}", directory.display());
@@ -171,7 +172,8 @@ fn collect_hits(
         }
         names.sort_by_key(|entry| entry.file_name());
         for entry in names {
-            let path = entry.path();
+            let name = entry.file_name();
+            let path = directory.join(&name);
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -179,7 +181,6 @@ fn collect_hits(
                 continue;
             }
             if file_type.is_dir() {
-                let name = entry.file_name();
                 if GLOB_VCS_EXCLUDES.contains(&name.to_string_lossy().as_ref()) {
                     continue;
                 }
@@ -189,16 +190,14 @@ fn collect_hits(
             if !file_type.is_file() {
                 continue;
             }
-            let Ok(relative) = path.strip_prefix(ctx.policy.root()) else {
-                continue;
-            };
-            let display = crate::policy::display_of(relative);
+            let display = crate::policy::display_of(&path);
             if !matcher.is_match(&display) {
                 continue;
             }
-            let modified = entry
-                .metadata()
+            let modified = workspace
+                .metadata(&path)
                 .and_then(|metadata| metadata.modified())
+                .map(cap_std::time::SystemTime::into_std)
                 .unwrap_or(SystemTime::UNIX_EPOCH);
             hits.push(GlobHit { display, modified });
         }

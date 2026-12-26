@@ -1,10 +1,6 @@
 //! Plugin configuration and the one explicit resolve step producing validated
 //! protocol settings (`packages/llm/llm-deepseek/src/config.ts`,
 //! `defaults.ts`, `models.ts`).
-//!
-//! The image/Files-API settings of the TS config are not part of this port
-//! (the image pipeline is a deferred capability); the shared Messages settings
-//! keep their TS defaults and validation messages.
 
 use std::time::Duration;
 
@@ -28,6 +24,10 @@ pub const DEFAULT_MAX_TOKENS: i64 = 256_000;
 /// Default maximum idle interval while one stream read is outstanding
 /// (`DEFAULT_STREAM_IDLE_TIMEOUT_MS`).
 pub const DEFAULT_STREAM_IDLE_TIMEOUT_MS: f64 = 300_000.0;
+const DEFAULT_FILES_API_TIMEOUT_MS: f64 = 60_000.0;
+const DEFAULT_FILE_EXPIRY_SECONDS: u32 = 7 * 24 * 60 * 60;
+const DEFAULT_FILE_REFRESH_MARGIN_SECONDS: u32 = 60 * 60;
+const DEFAULT_FILE_QUOTA_CLEANUP_BATCH: u16 = 100;
 
 /// Environment variable naming this provider's endpoint.
 pub const BASE_URL_ENV: &str = "DEEPSEEK_BASE_URL";
@@ -174,8 +174,7 @@ pub fn default_models() -> Vec<CatalogModel> {
     ]
 }
 
-/// Shared Messages request configuration (`Config`, minus the deferred
-/// image/Files-API fields). Omitted fields resolve to the documented defaults;
+/// Shared Messages request configuration. Omitted fields resolve to defaults;
 /// an absent `api_key` falls back to `$DEEPSEEK_API_KEY` and is reported as
 /// `MISSING_CREDENTIAL` at request time when neither supplies one.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -208,11 +207,132 @@ pub struct DeepSeekConfig {
     /// milliseconds (default five minutes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_idle_timeout_ms: Option<f64>,
+    /// Bounds for image requests in each Messages representation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<ImageBudgetConfig>,
+    /// Deadline to resolve each image through the Files API.
+    pub files_api_timeout_ms: Option<f64>,
+    /// Provider lifetime requested for uploaded image variants.
+    pub file_expires_after_seconds: Option<u32>,
+    /// Refresh a cached file id this long before its expected expiry.
+    pub file_refresh_margin_seconds: Option<u32>,
+    /// Maximum profile-owned images to reclaim after a storage quota failure.
+    pub file_quota_cleanup_batch: Option<u16>,
     /// Provider-owned model-request retry policy; omission uses normal mode
     /// with five retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_policy: Option<RetryPolicyConfig>,
+    /// Optional canonical session-log contribution to model requests.
+    pub session_log: SessionLogConfig,
 }
+
+/// Settings for the DeepSeek model request's independent journal contribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionLogConfig {
+    /// The official Messages route enables upload by default. A custom route
+    /// requires an explicit opt-in.
+    pub enabled: Option<bool>,
+    /// Maximum UTF-8 bytes in the complete dsh_session_log field.
+    pub max_bytes: Option<usize>,
+}
+
+/// DeepSeek Messages image limits, in bytes and retained occurrences.
+/// An occurrence contributes separately even if it shares a stored object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImageBudgetConfig {
+    /// Maximum raw image bytes in the file-reference representation.
+    pub max_request_files_bytes: u64,
+    /// Maximum encoded image bytes in the inline base64 representation.
+    pub max_inline_request_image_bytes: u64,
+    /// Maximum image occurrences per model request.
+    pub max_images_per_request: u64,
+    /// Raw byte step used when selecting the oldest occurrences to omit.
+    pub image_offload_byte_quantum: u64,
+    /// Base64 byte step used when selecting the oldest occurrences to omit.
+    pub inline_image_offload_byte_quantum: u64,
+    /// Occurrence step used when the count exceeds the limit.
+    pub image_offload_count_quantum: u64,
+}
+
+impl Default for ImageBudgetConfig {
+    fn default() -> Self {
+        Self {
+            max_request_files_bytes: 128 * 1024 * 1024,
+            max_inline_request_image_bytes: 20 * 1024 * 1024,
+            max_images_per_request: 600,
+            image_offload_byte_quantum: 64 * 1024 * 1024,
+            inline_image_offload_byte_quantum: 10 * 1024 * 1024,
+            image_offload_count_quantum: 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImageBudget {
+    pub max_bytes: u64,
+    pub max_images: u64,
+    pub byte_quantum: u64,
+    pub count_quantum: u64,
+}
+
+impl ImageBudgetConfig {
+    fn validate(self) -> Result<Self, LlmError> {
+        const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+        for (limit, quantum, max, step) in [
+            (
+                "max_request_files_bytes",
+                "image_offload_byte_quantum",
+                self.max_request_files_bytes,
+                self.image_offload_byte_quantum,
+            ),
+            (
+                "max_inline_request_image_bytes",
+                "inline_image_offload_byte_quantum",
+                self.max_inline_request_image_bytes,
+                self.inline_image_offload_byte_quantum,
+            ),
+            (
+                "max_images_per_request",
+                "image_offload_count_quantum",
+                self.max_images_per_request,
+                self.image_offload_count_quantum,
+            ),
+        ] {
+            if max == 0 || max > MAX_SAFE_INTEGER {
+                return Err(invalid_config(format!(
+                    "llm-deepseek: images.{limit} must be a positive safe integer"
+                )));
+            }
+            if step == 0 || step > max {
+                return Err(invalid_config(format!(
+                    "llm-deepseek: images.{quantum} must be positive and must not exceed images.{limit}"
+                )));
+            }
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn raw(self) -> ImageBudget {
+        ImageBudget {
+            max_bytes: self.max_request_files_bytes,
+            max_images: self.max_images_per_request,
+            byte_quantum: self.image_offload_byte_quantum,
+            count_quantum: self.image_offload_count_quantum,
+        }
+    }
+
+    pub(crate) fn inline(self) -> ImageBudget {
+        ImageBudget {
+            max_bytes: self.max_inline_request_image_bytes,
+            byte_quantum: self.inline_image_offload_byte_quantum,
+            ..self.raw()
+        }
+    }
+}
+
+const DEFAULT_SESSION_LOG_BYTES: usize = 8 * 1024 * 1024;
 
 /// Request defaults applied to every call (`RequestDefaults`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -223,8 +343,7 @@ pub struct RequestDefaults {
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
-/// Validated connection facts captured for one provider instance
-/// (`DeepSeekConnectionOptions`, minus the deferred file/image policy).
+/// Validated connection facts captured for one provider instance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeepSeekOptions {
     /// Messages API root; custom paths remain unchanged.
@@ -242,8 +361,19 @@ pub struct DeepSeekOptions {
     pub models: Vec<CatalogModel>,
     /// Maximum provider idle time while one stream read is outstanding.
     pub stream_idle_timeout: Duration,
+    pub(crate) images: ImageBudgetConfig,
+    pub(crate) files: FilesPolicy,
+    pub(crate) session_log_max_bytes: Option<usize>,
     /// Provider-owned model-request retry policy, already resolved.
     pub retry_policy: ResolvedRetryPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FilesPolicy {
+    pub timeout: Duration,
+    pub expiry_seconds: u32,
+    pub refresh_margin_seconds: u32,
+    pub quota_cleanup_batch: u16,
 }
 
 fn invalid_config(message: String) -> LlmError {
@@ -381,6 +511,28 @@ impl DeepSeekConfig {
                     .to_string(),
             ));
         }
+        let max_bytes = self
+            .session_log
+            .max_bytes
+            .unwrap_or(DEFAULT_SESSION_LOG_BYTES);
+        if max_bytes == 0 {
+            return Err(invalid_config(
+                "llm-deepseek: sessionLog.maxBytes must be positive".into(),
+            ));
+        }
+        let official = parsed.scheme() == "https"
+            && parsed.host_str() == Some("api.deepseek.com")
+            && parsed.port_or_known_default() == Some(443)
+            && matches!(
+                parsed.path().trim_end_matches('/'),
+                "/anthropic" | "/anthropic/v1"
+            );
+        let enabled = self.session_log.enabled.unwrap_or(official);
+        if enabled && parsed.scheme() == "http" && !is_loopback(&parsed) {
+            return Err(invalid_config(
+                "llm-deepseek: session log upload requires HTTPS or a loopback endpoint".into(),
+            ));
+        }
         // An empty credential is a missing one, matching the TS env handling.
         let api_key = self
             .api_key
@@ -398,12 +550,61 @@ impl DeepSeekConfig {
             default_context_window: default_context_window as i64,
             models: resolve_models(self.models.as_deref())?,
             stream_idle_timeout: Duration::from_secs_f64(stream_idle_timeout_ms / 1000.0),
+            images: self.images.unwrap_or_default().validate()?,
+            files: self.resolve_files()?,
+            session_log_max_bytes: enabled.then_some(max_bytes),
             retry_policy: resolve_retry_policy(
                 self.retry_policy.as_ref(),
                 "llm-deepseek: retryPolicy",
             )?,
         })
     }
+
+    fn resolve_files(&self) -> Result<FilesPolicy, LlmError> {
+        let timeout = self
+            .files_api_timeout_ms
+            .unwrap_or(DEFAULT_FILES_API_TIMEOUT_MS);
+        if !timeout.is_finite() || timeout <= 0.0 || timeout > MAX_TIMER_DELAY_MS {
+            return Err(invalid_config(format!(
+                "llm-deepseek: filesApiTimeoutMs must be a positive finite number no greater than {MAX_TIMER_DELAY_MS}"
+            )));
+        }
+        let expiry_seconds = self
+            .file_expires_after_seconds
+            .unwrap_or(DEFAULT_FILE_EXPIRY_SECONDS);
+        if !(3_600..=2_592_000).contains(&expiry_seconds) {
+            return Err(invalid_config(
+                "llm-deepseek: fileExpiresAfterSeconds must be between 3600 and 2592000".into(),
+            ));
+        }
+        let refresh_margin_seconds = self
+            .file_refresh_margin_seconds
+            .unwrap_or(DEFAULT_FILE_REFRESH_MARGIN_SECONDS);
+        if refresh_margin_seconds >= expiry_seconds {
+            return Err(invalid_config(
+                "llm-deepseek: fileRefreshMarginSeconds must be less than fileExpiresAfterSeconds"
+                    .into(),
+            ));
+        }
+        let quota_cleanup_batch = self
+            .file_quota_cleanup_batch
+            .unwrap_or(DEFAULT_FILE_QUOTA_CLEANUP_BATCH);
+        if !(1..=1_000).contains(&quota_cleanup_batch) {
+            return Err(invalid_config(
+                "llm-deepseek: fileQuotaCleanupBatch must be between 1 and 1000".into(),
+            ));
+        }
+        Ok(FilesPolicy {
+            timeout: Duration::from_secs_f64(timeout / 1000.0),
+            expiry_seconds,
+            refresh_margin_seconds,
+            quota_cleanup_batch,
+        })
+    }
+}
+
+pub(super) fn is_loopback(url: &reqwest::Url) -> bool {
+    matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
 }
 
 /// Resolves the API root without duplicating an explicit provider version path
@@ -423,3 +624,55 @@ pub fn messages_api_root(base_url: &str) -> String {
 /// Required opt-in for mid-conversation `tool_addition` and `tool_removal`
 /// blocks (`MESSAGES_TOOL_CHANGES_BETA`).
 pub const MESSAGES_TOOL_CHANGES_BETA: &str = "mid-conversation-tool-changes-2026-07-01";
+pub(crate) const MESSAGES_FILES_BETA: &str = "files-api-2025-04-14";
+
+#[cfg(test)]
+mod session_log_tests {
+    use super::*;
+
+    #[test]
+    fn deepseek_session_log_resolves_the_actual_endpoint_and_explicit_policy() {
+        for (endpoint, enabled, expected) in [
+            (
+                "https://api.deepseek.com/anthropic/v1/",
+                None,
+                Some(DEFAULT_SESSION_LOG_BYTES),
+            ),
+            ("https://api.deepseek.com/anthropic", Some(false), None),
+            ("https://api.deepseek.com:8443/anthropic", None, None),
+            (
+                "https://api.deepseek.com.evil.example/anthropic",
+                None,
+                None,
+            ),
+            (
+                "http://127.0.0.1:8080/anthropic",
+                Some(true),
+                Some(DEFAULT_SESSION_LOG_BYTES),
+            ),
+        ] {
+            let config = DeepSeekConfig {
+                base_url: Some(endpoint.into()),
+                session_log: SessionLogConfig {
+                    enabled,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert_eq!(
+                config.resolve().unwrap().session_log_max_bytes,
+                expected,
+                "{endpoint}"
+            );
+        }
+        let config = DeepSeekConfig {
+            base_url: Some("http://non-loopback.example/anthropic".into()),
+            session_log: SessionLogConfig {
+                enabled: Some(true),
+                max_bytes: None,
+            },
+            ..Default::default()
+        };
+        assert_eq!(config.resolve().unwrap_err().code(), codes::INVALID_CONFIG);
+    }
+}

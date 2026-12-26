@@ -2,13 +2,7 @@
 //! the persisted same-session goal domain (`packages/goal/tool-goal`), plus
 //! the open-turn authority projection and the wrap-up context they defer.
 //!
-//! Authority is resolved from the committed log instead of the TS agent
-//! registry: a call needs an agent scope, an open model turn, and either a
-//! direct human message in that turn or the current goal's exact admitted
-//! round (TS `goalToolExecution`, `requireDirectHuman`,
-//! `completionAuthority`). The live-agent/driver-identity checks
-//! (`GOAL_TOOL_DRIVER_REQUIRED` on agent identity, the subagent-origin
-//! exclusion) belong to the loop integration and are not ported.
+//! Mutations authenticate their caller and are committed by the owning session.
 
 use std::sync::Arc;
 
@@ -23,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{GoalError, args_error, harness_failure, phase_str};
 use crate::goal::{CreateGoalRequest, EditGoalRequest, GoalService, GoalView};
+use crate::goal_change::GoalAction;
 use crate::goal_fold::goal_message_source;
 
 /// The model-facing tool names.
@@ -93,63 +88,74 @@ pub struct OpenTurnAuthority {
 /// turns are not recorded. `None` before the first turn and after a
 /// `turn/end`.
 pub fn open_turn_authority(events: &[SessionEvent]) -> Option<OpenTurnAuthority> {
-    let mut state: Option<OpenTurnAuthority> = None;
+    let mut turn = None;
     for event in events {
-        match &event.kind {
-            SessionEventKind::TurnStart(_) => state = Some(OpenTurnAuthority::default()),
-            SessionEventKind::TurnEnd(_) => state = None,
-            SessionEventKind::UserMessage(message) => {
-                let Some(authority) = state.as_mut() else {
-                    continue;
+        apply_goal_tool_turn(&mut turn, event);
+    }
+    turn
+}
+
+/// Update the authority of the open turn with one committed event.
+pub fn apply_goal_tool_turn(turn: &mut Option<OpenTurnAuthority>, event: &SessionEvent) {
+    match &event.kind {
+        SessionEventKind::TurnStart(_) => *turn = Some(OpenTurnAuthority::default()),
+        SessionEventKind::TurnEnd(_) => *turn = None,
+        SessionEventKind::UserMessage(message) => {
+            let Some(turn) = turn else { return };
+            if matches!(message.source, MessageSource::User { .. }) {
+                turn.direct_human = true;
+            } else if let Ok(Some(goal)) = goal_message_source(&message.source) {
+                let identity = GoalRoundIdentity {
+                    goal_id: goal.goal_id,
+                    revision: goal.revision,
+                    round: goal.round,
                 };
-                match &message.source {
-                    MessageSource::User { .. } => authority.direct_human = true,
-                    source => {
-                        // A loaded goal source without a string id and numeric
-                        // revision and round matches no goal; skipping it keeps
-                        // the state valid (TS projection behaviour).
-                        if let Ok(Some(goal)) = goal_message_source(source)
-                            && !authority.goal_rounds.iter().any(|seen| {
-                                seen.goal_id == goal.goal_id
-                                    && seen.revision == goal.revision
-                                    && seen.round == goal.round
-                            })
-                        {
-                            authority.goal_rounds.push(GoalRoundIdentity {
-                                goal_id: goal.goal_id,
-                                revision: goal.revision,
-                                round: goal.round,
-                            });
-                        }
-                    }
+                if !turn.goal_rounds.contains(&identity) {
+                    turn.goal_rounds.push(identity);
                 }
             }
-            _ => {}
         }
+        _ => {}
     }
-    state
 }
 
-/// Hard authority granted to one state-changing call (TS
-/// `GoalToolAuthority`).
-enum GoalToolAuthority {
-    DirectHuman,
-    GoalRound(GoalView),
+/// The session that authenticates and applies goal actions.
+#[async_trait]
+pub trait GoalToolSession: Send + Sync {
+    /// Read the current goal in the open model turn.
+    async fn read_goal(&self) -> Result<Option<GoalView>, ToolFailure>;
+
+    /// Apply a revision-checked action and report whether it needs a closing instruction.
+    async fn write_goal(
+        &self,
+        action: GoalAction,
+        expected: Option<GoalRef>,
+        blocked_after: i64,
+    ) -> Result<(GoalView, bool), ToolFailure>;
 }
 
-/// The authenticated call context: the open turn's authority inputs (TS
-/// `goalToolExecution`). The live-agent/driver-identity checks are not
-/// portable here; the open-turn requirement is.
-fn goal_tool_execution(
-    ctx: &ToolRunContext<'_>,
-    turn: Option<OpenTurnAuthority>,
-) -> Result<OpenTurnAuthority, ToolFailure> {
-    if ctx.execution().agent().is_none() {
+fn check_execution(ctx: &ToolRunContext<'_>, scope: Option<ScopeId>) -> Result<(), ToolFailure> {
+    let execution = ctx.execution();
+    let Some(agent) = execution.agent() else {
         return Err(harness_failure(
             "goal tools require a calling agent",
             "GOAL_TOOL_AGENT_REQUIRED",
         ));
+    };
+    if scope.is_some_and(|scope| scope != agent) || execution.call_id() != execution.root_call_id()
+    {
+        return Err(harness_failure(
+            "goal tools require top-level execution in their own session",
+            "GOAL_TOOL_AUTHORITY_REQUIRED",
+        ));
     }
+    Ok(())
+}
+
+/// Require a model turn for a goal tool.
+pub fn require_goal_turn(
+    turn: Option<&OpenTurnAuthority>,
+) -> Result<&OpenTurnAuthority, ToolFailure> {
     turn.ok_or_else(|| {
         harness_failure(
             "goal tools require an open model turn",
@@ -158,53 +164,93 @@ fn goal_tool_execution(
     })
 }
 
-/// Require authority originating in a human message (TS
-/// `requireDirectHuman`).
-fn require_direct_human(turn: &OpenTurnAuthority) -> Result<(), ToolFailure> {
+/// Authorize a tool against the same turn and goal snapshot used at commit.
+pub fn authorize_goal_tool(
+    turn: Option<&OpenTurnAuthority>,
+    goal: Option<&GoalView>,
+    action: &GoalAction,
+    expected: Option<&GoalRef>,
+    blocked_after: i64,
+) -> Result<bool, ToolFailure> {
+    let turn = require_goal_turn(turn)?;
     if turn.direct_human {
-        return Ok(());
+        if matches!(action, GoalAction::Resume)
+            && goal.zip(expected).is_some_and(|(goal, expected)| {
+                goal.goal.phase == GoalPhase::Paused
+                    && goal.goal.id == expected.id
+                    && goal.goal.revision == expected.revision
+            })
+        {
+            return Err(harness_failure(
+                "the model cannot resume a paused goal; the user must resume it",
+                "GOAL_TOOL_RESUME_PAUSED",
+            ));
+        }
+        return Ok(false);
     }
-    Err(harness_failure(
-        "this goal operation requires a direct human turn on a top-level agent",
-        "GOAL_TOOL_AUTHORITY_REQUIRED",
-    ))
+    if !matches!(action, GoalAction::Complete | GoalAction::Block(_)) {
+        return Err(harness_failure(
+            "this goal operation requires a direct human turn on a top-level agent",
+            "GOAL_TOOL_AUTHORITY_REQUIRED",
+        ));
+    }
+    let Some(goal) = goal.filter(|goal| {
+        goal.armed()
+            && turn.goal_rounds.iter().any(|round| {
+                round.goal_id == goal.goal.id
+                    && round.revision == goal.goal.revision
+                    && round.round == goal.rounds_started
+            })
+    }) else {
+        return Err(harness_failure(
+            "complete and blocked require a direct human turn or the current goal round",
+            "GOAL_TOOL_AUTHORITY_REQUIRED",
+        ));
+    };
+    if matches!(action, GoalAction::Block(_)) && goal.rounds_started < blocked_after {
+        return Err(harness_failure(
+            format!(
+                "blocked requires at least {blocked_after} consecutive goal rounds; current round is {}",
+                goal.rounds_started
+            ),
+            "GOAL_TOOL_BLOCK_THRESHOLD",
+        ));
+    }
+    Ok(true)
 }
 
-/// Whether this turn is the current goal's exact admitted round (TS
-/// `isMatchingGoalRound`).
-fn is_matching_goal_round(turn: &OpenTurnAuthority, goal: &GoalView) -> bool {
-    turn.goal_rounds.iter().any(|round| {
-        round.goal_id == goal.goal.id
-            && round.revision == goal.goal.revision
-            && round.round == goal.rounds_started
-    })
-}
+#[async_trait]
+impl GoalToolSession for GoalService {
+    async fn read_goal(&self) -> Result<Option<GoalView>, ToolFailure> {
+        require_goal_turn(open_turn_authority(&self.log().events().await?).as_ref())?;
+        self.get().await.map_err(ToolFailure::from)
+    }
 
-/// Resolve completion authority from either direct human input or the exact
-/// goal round (TS `completionAuthority`).
-async fn completion_authority(
-    service: &GoalService,
-    turn: &OpenTurnAuthority,
-) -> Result<GoalToolAuthority, ToolFailure> {
-    if turn.direct_human {
-        return Ok(GoalToolAuthority::DirectHuman);
+    async fn write_goal(
+        &self,
+        action: GoalAction,
+        expected: Option<GoalRef>,
+        blocked_after: i64,
+    ) -> Result<(GoalView, bool), ToolFailure> {
+        let turn = open_turn_authority(&self.log().events().await?);
+        let current = self.get().await?;
+        let autonomous = authorize_goal_tool(
+            turn.as_ref(),
+            current.as_ref(),
+            &action,
+            expected.as_ref(),
+            blocked_after,
+        )?;
+        let goal = self.mutate(action, expected.as_ref()).await?;
+        Ok((goal, autonomous))
     }
-    if let Some(goal) = service.get().await.map_err(ToolFailure::from)?
-        && is_matching_goal_round(turn, &goal)
-    {
-        return Ok(GoalToolAuthority::GoalRound(goal));
-    }
-    Err(harness_failure(
-        "complete and blocked require a direct human turn or the current goal round",
-        "GOAL_TOOL_AUTHORITY_REQUIRED",
-    ))
 }
 
 /// Build the exact compare-and-set ref from model arguments (TS `goalRef`).
 fn goal_ref(goal_id: &Value, revision: &Value) -> Result<GoalRef, ToolFailure> {
     let id = goal_id.as_str().unwrap_or_default();
     let revision = revision.as_i64().unwrap_or_default();
-    if id.is_empty() || id != id.trim() || revision < 1 {
+    if id.is_empty() || id != id.trim() || !(1..=9_007_199_254_740_991).contains(&revision) {
         return Err(harness_failure(
             "goal_id must be non-empty and revision must be a positive safe integer",
             "GOAL_TOOL_INVALID_UPDATE",
@@ -398,14 +444,16 @@ fn object_args(args: &Value) -> Result<&Map<String, Value>, ToolFailure> {
 
 /// The `get_goal` tool.
 pub struct GetGoalTool {
-    service: Arc<GoalService>,
+    session: Arc<dyn GoalToolSession>,
+    scope: Option<ScopeId>,
     parameters: Map<String, Value>,
 }
 
 impl GetGoalTool {
-    fn new(service: &Arc<GoalService>) -> Self {
+    fn new(session: &Arc<dyn GoalToolSession>, scope: Option<ScopeId>) -> Self {
         Self {
-            service: Arc::clone(service),
+            session: Arc::clone(session),
+            scope,
             parameters: goal_value_parameters(json!({}), &[]),
         }
     }
@@ -426,17 +474,8 @@ impl Tool for GetGoalTool {
     }
 
     async fn execute(&self, _args: &Value, ctx: &ToolRunContext<'_>) -> Result<Value, ToolFailure> {
-        goal_tool_execution(
-            ctx,
-            open_turn_authority(&self.service.log().events().await?),
-        )?;
-        Ok(goal_value(
-            self.service
-                .get()
-                .await
-                .map_err(ToolFailure::from)?
-                .as_ref(),
-        ))
+        check_execution(ctx, self.scope)?;
+        Ok(goal_value(self.session.read_goal().await?.as_ref()))
     }
 
     fn render(&self, args: &Value, value: &Value) -> Vec<ContentBlock> {
@@ -446,14 +485,16 @@ impl Tool for GetGoalTool {
 
 /// The `create_goal` tool.
 pub struct CreateGoalTool {
-    service: Arc<GoalService>,
+    session: Arc<dyn GoalToolSession>,
+    scope: Option<ScopeId>,
     parameters: Map<String, Value>,
 }
 
 impl CreateGoalTool {
-    fn new(service: &Arc<GoalService>) -> Self {
+    fn new(session: &Arc<dyn GoalToolSession>, scope: Option<ScopeId>) -> Self {
         Self {
-            service: Arc::clone(service),
+            session: Arc::clone(session),
+            scope,
             parameters: goal_value_parameters(
                 json!({
                     "objective": {
@@ -486,11 +527,7 @@ impl Tool for CreateGoalTool {
     }
 
     async fn execute(&self, args: &Value, ctx: &ToolRunContext<'_>) -> Result<Value, ToolFailure> {
-        let turn = goal_tool_execution(
-            ctx,
-            open_turn_authority(&self.service.log().events().await?),
-        )?;
-        require_direct_human(&turn)?;
+        check_execution(ctx, self.scope)?;
         let object = object_args(args)?;
         let objective = match object.get("objective") {
             None => {
@@ -518,14 +555,17 @@ impl Tool for CreateGoalTool {
                 }
             },
         };
-        let goal = self
-            .service
-            .create(CreateGoalRequest {
-                objective,
-                max_goal_rounds,
-            })
-            .await
-            .map_err(ToolFailure::from)?;
+        let (goal, _) = self
+            .session
+            .write_goal(
+                GoalAction::Create(CreateGoalRequest {
+                    objective,
+                    max_goal_rounds,
+                }),
+                None,
+                DEFAULT_BLOCKED_AFTER_CONSECUTIVE_ROUNDS,
+            )
+            .await?;
         Ok(goal_value(Some(&goal)))
     }
 
@@ -572,15 +612,21 @@ impl UpdateAction {
 
 /// The `update_goal` tool.
 pub struct UpdateGoalTool {
-    service: Arc<GoalService>,
+    session: Arc<dyn GoalToolSession>,
+    scope: Option<ScopeId>,
     blocked_after_consecutive_rounds: i64,
     parameters: Map<String, Value>,
 }
 
 impl UpdateGoalTool {
-    fn new(service: &Arc<GoalService>, config: GoalToolsConfig) -> Self {
+    fn new(
+        session: &Arc<dyn GoalToolSession>,
+        scope: Option<ScopeId>,
+        config: GoalToolsConfig,
+    ) -> Self {
         Self {
-            service: Arc::clone(service),
+            session: Arc::clone(session),
+            scope,
             blocked_after_consecutive_rounds: config.blocked_after_consecutive_rounds,
             parameters: goal_value_parameters(
                 json!({
@@ -614,105 +660,6 @@ impl UpdateGoalTool {
             ),
         }
     }
-
-    async fn edit(
-        &self,
-        object: &Map<String, Value>,
-        ref_: &GoalRef,
-    ) -> Result<Value, ToolFailure> {
-        let goal = self
-            .service
-            .edit(
-                ref_,
-                EditGoalRequest {
-                    objective: has_text(object.get("objective")).map(str::to_string),
-                    max_goal_rounds: has_round_cap(object.get("max_goal_rounds")),
-                },
-            )
-            .await
-            .map_err(ToolFailure::from)?;
-        Ok(goal_value(Some(&goal)))
-    }
-
-    async fn pause_or_resume(
-        &self,
-        action: UpdateAction,
-        ref_: &GoalRef,
-    ) -> Result<Value, ToolFailure> {
-        let current = self.service.get().await.map_err(ToolFailure::from)?;
-        if action == UpdateAction::Resume
-            && let Some(current) = &current
-            && current.goal.id == ref_.id
-            && current.goal.revision == ref_.revision
-            && current.goal.phase == GoalPhase::Paused
-        {
-            return Err(harness_failure(
-                "the model cannot resume a paused goal; the user must resume it",
-                "GOAL_TOOL_RESUME_PAUSED",
-            ));
-        }
-        let goal = match action {
-            UpdateAction::Pause => self.service.pause(ref_).await,
-            _ => self.service.resume(ref_).await,
-        }
-        .map_err(ToolFailure::from)?;
-        Ok(goal_value(Some(&goal)))
-    }
-
-    async fn complete_or_blocked(
-        &self,
-        ctx: &ToolRunContext<'_>,
-        object: &Map<String, Value>,
-        action: UpdateAction,
-        ref_: &GoalRef,
-        turn: &OpenTurnAuthority,
-    ) -> Result<Value, ToolFailure> {
-        let authority = completion_authority(&self.service, turn).await?;
-        let blocked_reason = object.get("blocked_reason").and_then(Value::as_str);
-        if action == UpdateAction::Blocked
-            && blocked_reason.is_none_or(|reason| reason.trim().is_empty())
-        {
-            return Err(harness_failure(
-                "blocked_reason is required with action blocked",
-                "GOAL_TOOL_INVALID_UPDATE",
-            ));
-        }
-        if let GoalToolAuthority::GoalRound(goal) = &authority
-            && action == UpdateAction::Blocked
-            && goal.rounds_started < self.blocked_after_consecutive_rounds
-        {
-            return Err(harness_failure(
-                format!(
-                    "blocked requires at least {} consecutive goal rounds; current round is {}",
-                    self.blocked_after_consecutive_rounds, goal.rounds_started
-                ),
-                "GOAL_TOOL_BLOCK_THRESHOLD",
-            ));
-        }
-        let goal = match action {
-            UpdateAction::Complete => self.service.complete(ref_).await,
-            _ => {
-                self.service
-                    .block(
-                        ref_,
-                        GoalBlockedReason {
-                            code: "model-reported".to_string(),
-                            message: blocked_reason.unwrap_or_default().to_string(),
-                        },
-                    )
-                    .await
-            }
-        }
-        .map_err(ToolFailure::from)?;
-        if let GoalToolAuthority::GoalRound(_) = authority {
-            ctx.defer_context(wrapup_message(
-                &goal.goal.objective,
-                action.as_str(),
-                blocked_reason,
-            ));
-        }
-        Ok(goal_value(Some(&goal)))
-    }
 }
 
 #[async_trait]
@@ -730,10 +677,7 @@ impl Tool for UpdateGoalTool {
     }
 
     async fn execute(&self, args: &Value, ctx: &ToolRunContext<'_>) -> Result<Value, ToolFailure> {
-        let turn = goal_tool_execution(
-            ctx,
-            open_turn_authority(&self.service.log().events().await?),
-        )?;
+        check_execution(ctx, self.scope)?;
         let object = object_args(args)?;
         for required in ["goal_id", "revision", "action"] {
             if !object.contains_key(required) {
@@ -747,20 +691,46 @@ impl Tool for UpdateGoalTool {
             object.get("revision").unwrap_or(&Value::Null),
         )?;
         let action = UpdateAction::parse(object.get("action").unwrap_or(&Value::Null))?;
-        match action {
-            UpdateAction::Edit => {
-                require_direct_human(&turn)?;
-                self.edit(object, &ref_).await
+        let change = match action {
+            UpdateAction::Edit => GoalAction::Edit(EditGoalRequest {
+                objective: has_text(object.get("objective")).map(str::to_owned),
+                max_goal_rounds: has_round_cap(object.get("max_goal_rounds")),
+            }),
+            UpdateAction::Pause => GoalAction::Pause,
+            UpdateAction::Resume => GoalAction::Resume,
+            UpdateAction::Complete => GoalAction::Complete,
+            UpdateAction::Blocked => {
+                let reason = object
+                    .get("blocked_reason")
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.trim().is_empty())
+                    .ok_or_else(|| {
+                        harness_failure(
+                            "blocked_reason is required with action blocked",
+                            "GOAL_TOOL_INVALID_UPDATE",
+                        )
+                    })?;
+                GoalAction::Block(GoalBlockedReason {
+                    code: "model-reported".into(),
+                    message: reason.into(),
+                })
             }
-            UpdateAction::Pause | UpdateAction::Resume => {
-                require_direct_human(&turn)?;
-                self.pause_or_resume(action, &ref_).await
-            }
-            UpdateAction::Complete | UpdateAction::Blocked => {
-                self.complete_or_blocked(ctx, object, action, &ref_, &turn)
-                    .await
-            }
+        };
+        let (goal, autonomous) = self
+            .session
+            .write_goal(change, Some(ref_), self.blocked_after_consecutive_rounds)
+            .await?;
+        if autonomous {
+            ctx.defer_context(wrapup_message(
+                &goal.goal.objective,
+                action.as_str(),
+                goal.goal
+                    .blocked_reason
+                    .as_ref()
+                    .map(|reason| reason.message.as_str()),
+            ));
         }
+        Ok(goal_value(Some(&goal)))
     }
 
     fn render(&self, args: &Value, value: &Value) -> Vec<ContentBlock> {
@@ -770,25 +740,23 @@ impl Tool for UpdateGoalTool {
 
 /// The three goal tools over one session's [`GoalService`].
 pub struct GoalTools {
-    service: Arc<GoalService>,
+    session: Arc<dyn GoalToolSession>,
     config: GoalToolsConfig,
 }
 
 impl GoalTools {
     /// Tools over `service` with the deployment's blocked threshold
     /// (validated as the TS `Config` schema validates at load).
-    pub fn new(service: Arc<GoalService>, config: GoalToolsConfig) -> Result<Self, GoalError> {
+    pub fn new(
+        session: Arc<dyn GoalToolSession>,
+        config: GoalToolsConfig,
+    ) -> Result<Self, GoalError> {
         if config.blocked_after_consecutive_rounds < 1 {
             return Err(GoalError::Config(
                 "blockedAfterConsecutiveRounds must be a positive safe integer".to_string(),
             ));
         }
-        Ok(Self { service, config })
-    }
-
-    /// The backing goal domain service (host API for commands and drivers).
-    pub fn service(&self) -> &Arc<GoalService> {
-        &self.service
+        Ok(Self { session, config })
     }
 
     /// Register `get_goal`, `create_goal`, and `update_goal` in `scope`
@@ -799,11 +767,11 @@ impl GoalTools {
         scope: Option<ScopeId>,
     ) -> Result<Vec<Registration>, RegistryError> {
         Ok(vec![
-            registry.register(scope, Arc::new(GetGoalTool::new(&self.service)))?,
-            registry.register(scope, Arc::new(CreateGoalTool::new(&self.service)))?,
+            registry.register(scope, Arc::new(GetGoalTool::new(&self.session, scope)))?,
+            registry.register(scope, Arc::new(CreateGoalTool::new(&self.session, scope)))?,
             registry.register(
                 scope,
-                Arc::new(UpdateGoalTool::new(&self.service, self.config)),
+                Arc::new(UpdateGoalTool::new(&self.session, scope, self.config)),
             )?,
         ])
     }

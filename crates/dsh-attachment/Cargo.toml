@@ -1,0 +1,19 @@
+[package]
+name = "dsh-attachment"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+base64 = "0.22"
+cap-std = "4.0.3"
+dsh-protocol.workspace = true
+image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+sha2 = "0.10"
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -24,13 +24,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use dsh_protocol::events::{ApprovalOutcome, ToolError as ToolErrorInfo};
 use dsh_protocol::ids::ToolCallId;
-use dsh_protocol::message::UserMessage;
+use dsh_protocol::message::{ContentBlock, UserMessage};
 use serde_json::Value;
 
 use crate::cancel::CancelToken;
 use crate::error::{
     ABORT_ERROR_NAME, APPROVAL_CANCELLED, APPROVAL_ERROR_NAME, APPROVAL_REJECTED,
-    APPROVAL_UNAVAILABLE, RegistryError, TOOL_ABORTED, ToolFailure,
+    APPROVAL_UNAVAILABLE, RUN_CODE_NAME, RegistryError, TOOL_ABORTED, ToolFailure,
 };
 use crate::hooks::{
     BoxFuture, ExecuteNext, PostExecuteNext, PostReplacement, PostToolDecision, PreExecuteNext,
@@ -126,6 +126,7 @@ pub struct ToolExecution {
     deferred: Mutex<Vec<UserMessage>>,
     concludes_turn: AtomicBool,
     body_invoked: AtomicBool,
+    projection: Mutex<Option<OutputProjection>>,
 }
 
 impl ToolExecution {
@@ -205,6 +206,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+struct OutputProjection {
+    value: Value,
+    content: Vec<ContentBlock>,
+    meta: Option<Value>,
+}
+
 /// Runtime context handed to a tool body after the executor accepted the
 /// call (`ToolRunContext`).
 pub struct ToolRunContext<'a> {
@@ -232,6 +239,26 @@ impl<'a> ToolRunContext<'a> {
     /// turn; the marker rides this execution's own result.
     pub fn conclude_turn(&self) {
         self.execution.conclude_turn();
+    }
+
+    /// Reuse a projection produced by the environment that executed the tool.
+    /// A later replacement of the canonical value uses the tool's renderer.
+    pub fn set_output_projection(
+        &self,
+        value: &Value,
+        content: Vec<ContentBlock>,
+        meta: Option<Value>,
+    ) {
+        let mut projection = self
+            .execution
+            .projection
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *projection = Some(OutputProjection {
+            value: value.clone(),
+            content,
+            meta,
+        });
     }
 
     /// Cancellation of this invocation; observe it cooperatively from async
@@ -334,6 +361,20 @@ impl<'a> ToolPipeline<'a> {
     /// The registry this pipeline resolves against.
     pub fn registry(&self) -> &'a ToolRegistry {
         self.registry
+    }
+
+    /// Classify a model call using the same scope and presentation as preparation.
+    pub fn is_concurrency_safe(
+        &self,
+        name: &str,
+        arguments: &Value,
+        agent: Option<ScopeId>,
+        tool_step: Option<&ToolStep>,
+    ) -> bool {
+        self.resolve_execution(name, agent, tool_step, false)
+            .ok()
+            .flatten()
+            .is_some_and(|tool| tool.is_concurrency_safe(arguments))
     }
 
     /// Snapshot input, assign the execution token, settle calls the registry
@@ -509,16 +550,26 @@ impl<'a> ToolPipeline<'a> {
             .unwrap_or_else(|| input.call_id.clone());
         let mut definition = None;
         let mut refusal = None;
-        match self.resolve_execution(&input.name, input.agent, input.tool_step.as_deref()) {
+        let nested = input.call_id != root_call_id;
+        match self.resolve_execution(&input.name, input.agent, input.tool_step.as_deref(), nested) {
+            Ok(None)
+                if input
+                    .tool_step
+                    .as_ref()
+                    .is_some_and(|step| step.program_bindings().is_some()) =>
+            {
+                let callable = if nested {
+                    Vec::new()
+                } else {
+                    vec![RUN_CODE_NAME.to_owned()]
+                };
+                refusal = Some(ToolFailure::unknown_tool(&input.name, &callable));
+            }
             Ok(resolved) => definition = resolved,
             Err(error) => {
                 refusal =
                     Some(self.convert_lookup_error(&input.name, &input.call_id, input.agent, error))
             }
-        }
-        // A refused call carries no definition, so none of its callbacks run.
-        if refusal.is_some() {
-            definition = None;
         }
         let exec = Arc::new(ToolExecution {
             token: ExecutionToken::new(),
@@ -533,6 +584,7 @@ impl<'a> ToolPipeline<'a> {
             deferred: Mutex::new(Vec::new()),
             concludes_turn: AtomicBool::new(false),
             body_invoked: AtomicBool::new(false),
+            projection: Mutex::new(None),
         });
         let settled = refusal.map(|failure| {
             if exec.cancel.is_cancelled() {
@@ -552,12 +604,29 @@ impl<'a> ToolPipeline<'a> {
         name: &str,
         agent: Option<ScopeId>,
         tool_step: Option<&ToolStep>,
+        nested: bool,
     ) -> Result<Option<Arc<dyn Tool>>, RegistryError> {
-        let entry = self.registry.get(name, agent)?;
-        Ok(match (entry, tool_step) {
-            (Some(entry), Some(step)) => step.declares(entry.as_ref()).then_some(entry),
-            (entry, _) => entry,
-        })
+        let Some(step) = tool_step else {
+            return self.registry.get(name, agent);
+        };
+        if agent != Some(step.scope()) {
+            return Ok(None);
+        }
+        let declared = if nested && step.program_bindings().is_some() {
+            step.binding(name)
+        } else {
+            step.declared(name)
+        };
+        let Some(declared) = declared else {
+            return Ok(None);
+        };
+        if name == RUN_CODE_NAME {
+            return Ok(Some(declared));
+        }
+        Ok(self
+            .registry
+            .get(name, agent)?
+            .filter(|current| Arc::ptr_eq(current, &declared)))
     }
 
     /// Convert a lookup failure into the call's refusal: a composition
@@ -700,7 +769,12 @@ impl<'a> ToolPipeline<'a> {
             return Err(ToolFailure::unknown_tool(exec.name(), &[]));
         };
         let current = self
-            .resolve_execution(exec.name(), exec.agent, exec.tool_step.as_deref())
+            .resolve_execution(
+                exec.name(),
+                exec.agent,
+                exec.tool_step.as_deref(),
+                exec.call_id() != exec.root_call_id(),
+            )
             .map_err(|error| {
                 self.convert_lookup_error(exec.name(), exec.call_id(), exec.agent, error)
             })?;
@@ -844,8 +918,19 @@ fn create_success_result(
     tool: &Arc<dyn Tool>,
     value: Value,
 ) -> ToolExecutionResult {
-    let content = tool.render(&exec.arguments, &value);
-    let meta = tool.presentation_meta(&exec.arguments, &value);
+    let projected = exec
+        .projection
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .as_ref()
+        .filter(|projection| projection.value == value)
+        .map(|projection| (projection.content.clone(), projection.meta.clone()));
+    let (content, meta) = projected.unwrap_or_else(|| {
+        (
+            tool.render(&exec.arguments, &value),
+            tool.presentation_meta(&exec.arguments, &value),
+        )
+    });
     ToolExecutionResult::Success(ToolExecutionSuccess {
         value,
         content,

@@ -62,6 +62,11 @@ fn invalid_server_names_are_rejected() {
             startup_timeout_ms: None,
             close_timeout_ms: 1000,
             max_instruction_bytes: 1024,
+            reconnect: Default::default(),
+            tool_loading: Default::default(),
+            catalog_description_max_length: 160,
+            expand_templates: false,
+            protocol_version: Default::default(),
         });
         assert!(
             matches!(config.validate(), Err(McpError::InvalidServerName { .. })),

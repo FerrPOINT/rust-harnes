@@ -337,7 +337,7 @@ pub fn goal_message_source(source: &MessageSource) -> Result<Option<GoalMessageR
 }
 
 /// Mutable replay accumulator (TS `GoalFoldState`).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct GoalFold {
     goal: Option<GoalSnapshot>,
     rounds_started: i64,
@@ -368,6 +368,17 @@ impl GoalFold {
     /// `FoldedGoal.lastRef`).
     pub fn last_ref(&self) -> Option<&GoalRef> {
         self.last_ref.as_ref()
+    }
+
+    /// Check whether an offered round is the next one of the active goal.
+    pub fn expects_round(&self, source: &GoalMessageRef) -> bool {
+        self.goal.as_ref().is_some_and(|goal| {
+            goal.phase == GoalPhase::Active
+                && source.goal_id == goal.id
+                && source.revision == goal.revision
+                && source.round == self.rounds_started + 1
+                && source.round <= goal.max_goal_rounds
+        })
     }
 
     /// Validate and apply one decoded change (TS `applyGoalChange`). Errors
@@ -457,17 +468,7 @@ impl GoalFold {
                 let Some(source) = goal_message_source(&message.source)? else {
                     return Ok(());
                 };
-                let admitted = match &self.goal {
-                    Some(current) => {
-                        current.phase == GoalPhase::Active
-                            && source.goal_id == current.id
-                            && source.revision == current.revision
-                            && source.round == self.rounds_started + 1
-                            && source.round <= current.max_goal_rounds
-                    }
-                    None => false,
-                };
-                if !admitted {
+                if !self.expects_round(&source) {
                     return Err(format!(
                         "goal round at session event {} is not the next admitted round of the active goal",
                         event.seq.0

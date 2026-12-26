@@ -5,17 +5,17 @@
 //! Storage semantics shared by every backend: records are contiguous from seq
 //! 0 and never rewritten; a torn physical tail is never returned to a reader
 //! and is truncated by the write path before its first append; reads validate
-//! current-format records only and refuse unknown vocabulary fail-closed.
+//! current-format records and refuse unknown required event types.
 //! `append` persists best-effort; `flush` is the durability barrier.
 
 use async_trait::async_trait;
 use dsh_protocol::ids::SessionId;
-use dsh_protocol::session::{SessionHeader, SessionRecord};
+use dsh_protocol::session::{SessionHeader, SessionRecord, SessionRecordError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::CURRENT_FORMAT_VERSION;
 use crate::error::SessionError;
-use crate::migration::record_seq;
 
 /// Log access granted by an open (TS `SessionAccess`). `Write` is read-write:
 /// the session's single mutator, which also reads its own log. `Read` only
@@ -282,6 +282,27 @@ pub(crate) fn validate_create(
     Ok(inherited)
 }
 
+/// Admit a logical event on both backends. Unknown required records are
+/// distinguished from malformed records of known types.
+pub(crate) fn decode_stored_record(id: &str, value: Value) -> Result<SessionRecord, SessionError> {
+    let seq = value.get("seq").and_then(Value::as_u64);
+    match SessionRecord::from_value(value) {
+        Ok(SessionRecord::Header(_)) => Err(SessionError::Corruption(
+            "header row after the first line".to_string(),
+        )),
+        Ok(record) => Ok(record),
+        Err(SessionRecordError::UnknownRequiredType(kind)) => {
+            Err(SessionError::FormatUnsupported(format!(
+                "session {id:?} contains event type {kind:?} (seq {}) unknown to this harness and not marked ignorable; refusing to interpret the log",
+                seq.map_or_else(|| "?".to_string(), |seq| seq.to_string()),
+            )))
+        }
+        Err(error) => Err(SessionError::Corruption(format!(
+            "stored session {id:?} failed validation: {error}"
+        ))),
+    }
+}
+
 /// Validate one append batch: no header rows, dense continuation of the stored
 /// cursor (TS `assertContiguous`).
 pub(crate) fn validate_append_batch(
@@ -290,18 +311,18 @@ pub(crate) fn validate_append_batch(
     cursor: u64,
 ) -> Result<(), SessionError> {
     for (index, record) in batch.iter().enumerate() {
-        let Some(seq) = record_seq(record) else {
+        let Some((seq, _)) = record.coordinates() else {
             return Err(SessionError::InvalidInput(
                 "append batch must not contain a header row".to_string(),
             ));
         };
         let expected = cursor + index as u64;
-        if seq != expected {
+        if seq.0 != expected {
             return Err(SessionError::AppendSeqMismatch {
                 session_id: id.to_string(),
                 expected,
                 index,
-                got: seq,
+                got: seq.0,
             });
         }
     }

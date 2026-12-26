@@ -5,6 +5,8 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+tokio.workspace = true
+dsh-attachment.workspace = true
 dsh-protocol.workspace = true
 dsh-tools.workspace = true
 serde_json.workspace = true
@@ -14,8 +16,11 @@ tracing.workspace = true
 uuid.workspace = true
 regex = "1"
 globset = "0.4"
+cap-std = "4.0.3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
-tokio.workspace = true
 tempfile = "3"
 filetime = "0.2"

@@ -12,8 +12,8 @@
 |---|---|
 | Backend | Rust 2024, toolchain 1.88.0, tokio |
 | Data | SQLite + JSONL (формат сессий DSH, чтение миграций v0→v4) |
-| API | JSON-RPC (совместимость с `@deepseek-ai/dsh` sdk-профилем) |
-| Порты | пока не назначены (CLI/stdio) |
+| API | JSON-RPC для SDK, HTTP/SSE для Fleet |
+| Порты | CLI/stdio или адрес `fleet.listen` для HTTP |
 | License | FerrPOINT Proprietary Source-Available Evaluation License v1.0 |
 
 Граница владения: crate'ы `crates/dsh-*` реализуют протокол и движок;
@@ -25,11 +25,10 @@
 
 | Feature | Статус |
 |---|---|
-| План и декомпозиция на задачи сабагентов | **Current verified** — [docs/plans](docs/plans) |
-| Извлечённые контракты (JSON Schema) | в работе — `contracts/` |
-| Golden-корпус сессий | в работе — `fixtures/` |
-| Crate-скелет workspace | **Current verified** — 9 crate'ов, гейты зелёные |
-| Agent loop / SDK-сервер | Target approved — фазы 1–2 плана |
+| Контракты и эталонные записи | JSON Schema в `contracts/`, корпус сессий в [fixtures](fixtures/INDEX.md) |
+| Агентный цикл и хранение | Потоковый DeepSeek, журнал сессий, JSONL и SQLite |
+| CLI и JSON-RPC SDK | Headless CLI, SDK по stdio и WebSocket, восстановление сессий с локальным рабочим каталогом |
+| Fleet HTTP/SSE | [Профиль CLI](crates/dsh-cli/README.md#профиль-fleet) реализует готовность, приём, поиск, статус, поток событий, остановку и изменение текущего запуска. [Образ Fleet](deploy/fleet/README.md) читает файлы установленного поколения. Перенос взаимодействий и приёмка профилей ведутся в [PDLC-89](https://pdlc.azhukov-dev.ru/tracker/issues/8f91d178-1752-4aec-ac31-1d321ee7e38c) |
 
 <a name="quick-start"></a>
 ## Quick Start

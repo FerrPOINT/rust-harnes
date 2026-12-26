@@ -1,10 +1,18 @@
-//! Pending tool-result recovery for a failed live step
-//! (`session/repair.ts` `ToolCallRecovery`, interrupted cause only; fork-seed
-//! closers belong to the future fork port).
+//! Pending tool-result recovery for live failures and interrupted session logs.
 
-use dsh_protocol::events::{SessionEvent, SessionEventKind, ToolError, ToolResultData};
-use dsh_protocol::ids::{MessageId, SessionSeq, TimestampMs, ToolCallId};
-use dsh_protocol::message::{ContentBlock, ToolMessageSource, ToolResultMessage, ToolRole};
+use dsh_protocol::command::NativeCommand;
+use dsh_protocol::events::{
+    AppendOp, CommandDoneData, CommandDoneKind, CompactionEndData, CompactionStartData,
+    SessionEvent, SessionEventKind, StepEndData, SurfaceOp, ToolError, ToolResultData, TurnEndData,
+    TurnEndReason,
+};
+use dsh_protocol::ids::{CommandId, MessageId, SessionSeq, TimestampMs, ToolCallId};
+use dsh_protocol::message::{
+    ContentBlock, MessageSource, ToolMessageSource, ToolResultMessage, ToolRole,
+};
+use dsh_protocol::session::SessionRecord;
+
+use crate::compaction::compact_result_text;
 
 /// Recovery code for an assistant tool request that never reached a recorded
 /// call start.
@@ -23,6 +31,178 @@ pub const INTERRUPTED_STARTED_TEXT: &str = "The tool call was interrupted after 
 /// Wording for a call that never reached a recorded start.
 pub const INTERRUPTED_NOT_STARTED_TEXT: &str = "The tool call was interrupted before the Harness \
      recorded it as started. Retry it if it is still needed.";
+
+/// Close the interrupted tail using the last committed time and sequence.
+pub(crate) fn interrupted_turn_closers(records: &[SessionRecord]) -> Vec<SessionEvent> {
+    let mut open_turn = None;
+    let mut open_step = None;
+    let mut recovery = ToolCallRecovery::new();
+    let mut compactions: Vec<(CompactionStartData, bool)> = Vec::new();
+    let mut commands: Vec<PendingCompactionCommand> = Vec::new();
+    for record in records {
+        let event = match record {
+            SessionRecord::Event(event) => event,
+            SessionRecord::Extension(_) => {
+                recovery.last = record.coordinates();
+                continue;
+            }
+            SessionRecord::Header(_) => continue,
+        };
+        recovery.observe(event);
+        match &event.kind {
+            SessionEventKind::TurnStart(data) => {
+                open_turn = Some(data.turn);
+                open_step = None;
+            }
+            SessionEventKind::TurnEnd(_) => {
+                open_turn = None;
+                open_step = None;
+            }
+            SessionEventKind::StepStart(data) => open_step = Some(data.step),
+            SessionEventKind::StepEnd(_) => open_step = None,
+            SessionEventKind::CommandRun(data)
+                if NativeCommand::from_invocation(data) == Some(NativeCommand::Compact) =>
+            {
+                commands.push(PendingCompactionCommand {
+                    id: data.command_id.clone(),
+                    summary: None,
+                    checkpoint: false,
+                });
+            }
+            SessionEventKind::CommandDone(data) => {
+                commands.retain(|command| command.id != data.command_id);
+            }
+            SessionEventKind::CompactionStart(data) => compactions.push((data.clone(), false)),
+            SessionEventKind::CompactionSummary(data) => {
+                if let Some(id) = &data.source_command_id
+                    && let Some(command) = commands.iter_mut().find(|command| &command.id == id)
+                {
+                    command.summary = Some((
+                        event.seq,
+                        data.shadowed_seqs.len(),
+                        u64::try_from(data.shadowed_token_count).unwrap_or_default(),
+                    ));
+                }
+            }
+            SessionEventKind::CompactionEnd(data) => {
+                compactions.retain(|(start, _)| start.compaction_id != data.compaction_id);
+                if data.error.is_some()
+                    && let Some(id) = &data.source_command_id
+                    && let Some(command) = commands.iter_mut().find(|command| &command.id == id)
+                {
+                    command.checkpoint = false;
+                }
+            }
+            SessionEventKind::UserMessage(message)
+                if matches!(event.surface_op, Some(SurfaceOp::Replace(_)))
+                    && dsh_compaction::is_compact_checkpoint_source(&message.source) =>
+            {
+                if let MessageSource::Unknown(source) = &message.source
+                    && let Some(id) = source
+                        .get("compactionId")
+                        .and_then(serde_json::Value::as_str)
+                    && let Some((start, checkpoint)) = compactions
+                        .iter_mut()
+                        .find(|(start, _)| start.compaction_id.as_str() == id)
+                {
+                    *checkpoint = true;
+                    if let Some(id) = &start.source_command_id
+                        && let Some(command) = commands.iter_mut().find(|command| &command.id == id)
+                    {
+                        command.checkpoint = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let Some((last_seq, time)) = recovery.last else {
+        return Vec::new();
+    };
+    let mut next_seq = last_seq.0 + 1;
+    let mut closer = |kind, surface_op, source_event_seqs| {
+        let event = SessionEvent {
+            seq: SessionSeq(next_seq),
+            time,
+            ignorable: None,
+            surface_op,
+            source_event_seqs,
+            kind,
+        };
+        next_seq += 1;
+        event
+    };
+    let mut events: Vec<_> = compactions
+        .into_iter()
+        .map(|(start, checkpoint)| {
+            closer(
+                SessionEventKind::CompactionEnd(CompactionEndData {
+                    compaction_id: start.compaction_id,
+                    source_command_id: start.source_command_id,
+                    turn: start.turn,
+                    error: (!checkpoint).then(|| {
+                        "compaction was interrupted before its checkpoint committed".to_owned()
+                    }),
+                }),
+                None,
+                None,
+            )
+        })
+        .collect();
+    events.extend(commands.into_iter().map(|command| {
+        let result = if let Some((summary_seq, items, tokens)) =
+            command.summary.filter(|_| command.checkpoint)
+        {
+            CommandDoneData {
+                command_id: command.id,
+                kind: CommandDoneKind::Success,
+                text: Some(compact_result_text(items, tokens)),
+                source_event_seq: Some(summary_seq),
+            }
+        } else {
+            CommandDoneData {
+                command_id: command.id,
+                kind: CommandDoneKind::Error,
+                text: Some(
+                    "Compaction was interrupted before its checkpoint committed.".to_owned(),
+                ),
+                source_event_seq: None,
+            }
+        };
+        closer(SessionEventKind::CommandDone(result), None, None)
+    }));
+    let Some(turn) = open_turn else { return events };
+    events.extend(recovery.results().into_iter().map(|result| {
+        closer(
+            SessionEventKind::ToolResult(result.data),
+            Some(SurfaceOp::Append(AppendOp::Expected)),
+            result.source_event_seqs,
+        )
+    }));
+    if let Some(step) = open_step {
+        events.push(closer(
+            SessionEventKind::StepEnd(StepEndData { turn, step }),
+            None,
+            None,
+        ));
+    }
+    events.push(closer(
+        SessionEventKind::TurnEnd(TurnEndData {
+            turn,
+            reason: TurnEndReason::Interrupted,
+        }),
+        None,
+        None,
+    ));
+    events
+}
+
+struct PendingCompactionCommand {
+    id: CommandId,
+    summary: Option<(SessionSeq, usize, u64)>,
+    checkpoint: bool,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct PendingCall {

@@ -2,9 +2,9 @@
 //! (`config.ts`, `transport.ts`).
 
 use dsh_llm::deepseek::{
-    API_KEY_ENV, BASE_URL_ENV, CatalogModel, DeepSeekConfig, DeepSeekProvider, ModelModality,
-    PUBLIC_BASE_URL, ReasoningEffort, ThinkingPolicy, default_models, messages_api_root,
-    provider_error, provider_error_detail, provider_request_id, retry_after_ms,
+    API_KEY_ENV, BASE_URL_ENV, CatalogModel, DeepSeekConfig, DeepSeekProvider, ImageBudgetConfig,
+    ModelModality, PUBLIC_BASE_URL, ReasoningEffort, ThinkingPolicy, default_models,
+    messages_api_root, provider_error, provider_error_detail, provider_request_id, retry_after_ms,
 };
 use dsh_llm::error::codes;
 use dsh_llm::retry::{ResolvedRetryPolicy, RetryPolicyConfig};
@@ -22,6 +22,40 @@ fn assert_invalid(config: &DeepSeekConfig, expected: &str) {
     let error = config.resolve().expect_err("invalid config must fail");
     assert_eq!(error.code(), codes::INVALID_CONFIG);
     assert_eq!(error.message(), expected);
+}
+
+#[test]
+fn image_budget_rejects_empty_limits_and_inconsistent_offload_steps() {
+    let defaults = ImageBudgetConfig::default();
+    for (images, error) in [
+        (
+            ImageBudgetConfig {
+                max_request_files_bytes: 0,
+                ..defaults
+            },
+            "images.max_request_files_bytes must be a positive safe integer",
+        ),
+        (
+            ImageBudgetConfig {
+                inline_image_offload_byte_quantum: 0,
+                ..defaults
+            },
+            "images.inline_image_offload_byte_quantum must be positive and must not exceed images.max_inline_request_image_bytes",
+        ),
+        (
+            ImageBudgetConfig {
+                max_images_per_request: 3,
+                ..defaults
+            },
+            "images.image_offload_count_quantum must be positive and must not exceed images.max_images_per_request",
+        ),
+    ] {
+        let config = DeepSeekConfig {
+            images: Some(images),
+            ..config_with_base("http://127.0.0.1:8000")
+        };
+        assert_invalid(&config, &format!("llm-deepseek: {error}"));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +193,35 @@ fn resolve_validates_numeric_bounds() {
         },
         "llm-deepseek: streamIdleTimeoutMs must be a positive finite number no greater than 2147483647",
     );
+}
+
+#[test]
+fn resolve_validates_files_policy() {
+    let mut config = config_with_base("https://x");
+    config.files_api_timeout_ms = Some(0.0);
+    assert_invalid(
+        &config,
+        "llm-deepseek: filesApiTimeoutMs must be a positive finite number no greater than 2147483647",
+    );
+    config.files_api_timeout_ms = Some(500.0);
+    config.file_expires_after_seconds = Some(3_599);
+    assert_invalid(
+        &config,
+        "llm-deepseek: fileExpiresAfterSeconds must be between 3600 and 2592000",
+    );
+    config.file_expires_after_seconds = Some(3_600);
+    assert_invalid(
+        &config,
+        "llm-deepseek: fileRefreshMarginSeconds must be less than fileExpiresAfterSeconds",
+    );
+    config.file_refresh_margin_seconds = Some(60);
+    config.file_quota_cleanup_batch = Some(0);
+    assert_invalid(
+        &config,
+        "llm-deepseek: fileQuotaCleanupBatch must be between 1 and 1000",
+    );
+    config.file_quota_cleanup_batch = Some(10);
+    config.resolve().expect("valid Files policy");
 }
 
 fn catalog_model(id: &str) -> CatalogModel {

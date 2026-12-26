@@ -8,7 +8,7 @@
 //! returns a fully-specified spec; execution receives only the spec. There
 //! are no hidden defaults inside the run path.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::ShellContext;
 use crate::error::ShellError;
@@ -32,9 +32,6 @@ pub struct ShellExecRequest {
 pub struct ShellExecSpec {
     /// The bash command line.
     pub command: String,
-    /// The workdir echoed into the canonical value's `cwd` when the marker
-    /// did not report one (and the spawn directory of a fresh shell).
-    pub default_workdir: PathBuf,
     /// The explicitly requested workdir: the command is preceded by a
     /// persistent `cd` to it. `None` keeps the shell's current directory.
     pub requested_workdir: Option<PathBuf>,
@@ -53,7 +50,11 @@ impl ShellContext {
     /// working directory against the workspace root (a relative request
     /// path is joined lexically, an absolute path wins — the TS
     /// `resolveWorkdir`).
-    pub fn resolve(&self, request: ShellExecRequest) -> Result<ShellExecSpec, ShellError> {
+    pub fn resolve(
+        &self,
+        cwd: &Path,
+        request: ShellExecRequest,
+    ) -> Result<ShellExecSpec, ShellError> {
         self.config.assert_serviceable()?;
         let timeout_ms = request
             .timeout_ms
@@ -64,14 +65,11 @@ impl ShellContext {
             if path.is_absolute() {
                 path
             } else {
-                self.root.join(path)
+                cwd.join(path)
             }
         });
         Ok(ShellExecSpec {
             command: request.command,
-            default_workdir: requested_workdir
-                .clone()
-                .unwrap_or_else(|| self.root.clone()),
             requested_workdir,
             timeout_ms,
             max_output_bytes: self.config.max_output_bytes,

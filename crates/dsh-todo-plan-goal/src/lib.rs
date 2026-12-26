@@ -33,6 +33,7 @@
 
 mod error;
 mod goal;
+mod goal_change;
 mod goal_fold;
 mod goal_tools;
 mod plan;
@@ -47,14 +48,16 @@ pub use goal::{
     Clock, CreateGoalRequest, DEFAULT_MAX_GOAL_ROUNDS, EditGoalRequest, GoalActivation,
     GoalService, GoalServiceConfig, GoalView, system_clock,
 };
+pub use goal_change::{GoalAction, prepare_goal_change};
 pub use goal_fold::{
     GOAL_CHANGE_VERSION, GoalFold, GoalMessageRef, GoalProjection, fold_goal, goal_change_ref,
     goal_message_source, replay_failure,
 };
 pub use goal_tools::{
     CREATE_GOAL_TOOL, DEFAULT_BLOCKED_AFTER_CONSECUTIVE_ROUNDS, GET_GOAL_TOOL, GoalRoundIdentity,
-    GoalTools, GoalToolsConfig, OpenTurnAuthority, UPDATE_GOAL_TOOL, bound_context_summary,
-    open_turn_authority, render_wrapup_context,
+    GoalToolSession, GoalTools, GoalToolsConfig, OpenTurnAuthority, UPDATE_GOAL_TOOL,
+    apply_goal_tool_turn, authorize_goal_tool, bound_context_summary, open_turn_authority,
+    render_wrapup_context, require_goal_turn,
 };
 pub use plan::{
     EXIT_PLAN_MODE_TOOL, ExitPlanModeTool, PLAN_STATE_VERSION, PlanReview, PlanReviewer,
@@ -102,6 +105,7 @@ pub struct TodoPlanGoalTools {
     log: Arc<dyn SessionLog>,
     todo: TodoConfig,
     reviewer: Option<Arc<dyn PlanReviewer>>,
+    goal_service: Arc<GoalService>,
     goals: GoalTools,
 }
 
@@ -121,18 +125,19 @@ impl TodoPlanGoalTools {
             clock,
             config.goal_service,
         )?);
-        let goals = GoalTools::new(service, config.goal_tools)?;
+        let goals = GoalTools::new(service.clone(), config.goal_tools)?;
         Ok(Self {
             log,
             todo: config.todo,
             reviewer,
+            goal_service: service,
             goals,
         })
     }
 
     /// The backing goal domain service (host API for commands and drivers).
     pub fn goals(&self) -> &Arc<GoalService> {
-        self.goals.service()
+        &self.goal_service
     }
 
     /// Register `todo_write`, `exit_plan_mode`, `get_goal`, `create_goal`,

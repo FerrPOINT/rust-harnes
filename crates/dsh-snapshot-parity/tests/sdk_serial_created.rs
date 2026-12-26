@@ -28,10 +28,8 @@ async fn serial_created_replays_the_sdk_subset() {
         vec![1],
         "the plugin-driven first turn is not reproducible over the SDK wire"
     );
-    // The scenario composition pinned `workspace-write`/`ask`; the ported
-    // server always opens sessions with `danger-full-access`/`never`
-    // (documented deviation), so the oracle setup records are excluded from
-    // the comparison and the actual ones are asserted here.
+    // The replay client starts with the fixture file policy. Approvals
+    // are disabled because it does not install an approval handler.
     let log = parse_jsonl(&evidence.outcome.log_text, "<actual>").expect("the actual log parses");
     let setup: Vec<(&str, &str)> = log[1..4]
         .iter()
@@ -57,8 +55,8 @@ async fn serial_created_replays_the_sdk_subset() {
     assert_eq!(
         setup,
         vec![
-            ("permission/preset", "danger-full-access"),
-            ("sandbox/mode", "danger-full-access"),
+            ("permission/preset", "workspace-write"),
+            ("sandbox/mode", "workspace-write"),
             ("approval/policy", "never"),
         ],
         "the ported server writes its documented setup records"

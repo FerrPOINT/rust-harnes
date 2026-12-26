@@ -17,10 +17,16 @@ fn http_config(server_name: &str, url: &str) -> ServerConfig {
         server_name: server_name.to_string(),
         url: url.to_string(),
         headers: Default::default(),
+        oauth: None,
         tool_call_timeout_ms: 5_000,
         startup_timeout_ms: Some(5_000),
         close_timeout_ms: 1_000,
         max_instruction_bytes: 32_768,
+        reconnect: Default::default(),
+        tool_loading: Default::default(),
+        catalog_description_max_length: 160,
+        expand_templates: false,
+        protocol_version: Default::default(),
     })
 }
 

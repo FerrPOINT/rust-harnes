@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/common/deepseek-session-log.json",
+  "title": "DeepSeek Messages dsh_session_log",
+  "description": "Canonical contiguous session-log suffix attached independently of model input.",
+  "type": "object",
+  "required": [
+    "version",
+    "sessionFormatVersion",
+    "session",
+    "afterSeq",
+    "throughSeq",
+    "events"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "sessionFormatVersion": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "id",
+        "createdAt",
+        "delegationDepth"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "parentSession": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seedLength": {
+          "$ref": "ids.json#/$defs/sessionSeq"
+        },
+        "origin": {
+          "enum": [
+            "subagent",
+            "side"
+          ]
+        },
+        "delegationDepth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "agentPreset": {
+          "type": "string"
+        }
+      }
+    },
+    "afterSeq": {
+      "type": "integer",
+      "minimum": -1
+    },
+    "throughSeq": {
+      "$ref": "ids.json#/$defs/sessionSeq"
+    },
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "seq",
+          "time",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "const": "session"
+            }
+          },
+          "seq": {
+            "$ref": "ids.json#/$defs/sessionSeq"
+          },
+          "time": {
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "json-value.json#/$defs/jsonValue"
+          },
+          "ignorable": {
+            "const": true
+          },
+          "surfaceOp": {
+            "$ref": "json-value.json#/$defs/jsonValue"
+          },
+          "sourceEventSeqs": {
+            "$ref": "json-value.json#/$defs/jsonValue"
+          }
+        }
+      }
+    }
+  },
+  "x-source": "packages/session/session-log-deepseek/src/types.ts and src/index.ts"
+}

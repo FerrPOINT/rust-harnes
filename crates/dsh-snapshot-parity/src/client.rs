@@ -41,24 +41,24 @@ pub struct StdioServer {
 }
 
 impl StdioServer {
-    /// Spawn the server: `--sessions <sessions>` plus `--replay <script>`
-    /// when a replay script is given.
+    /// Spawn the server with the fixture's session store, file policy and replay script.
     pub async fn spawn(
         binary: &Path,
         sessions_dir: &Path,
-        replay_script: Option<&Path>,
+        sandbox_mode: &str,
+        replay_script: &Path,
     ) -> Result<Self, ParityError> {
         let mut command = tokio::process::Command::new(binary);
         command
             .arg("--sessions")
             .arg(sessions_dir)
+            .args(["--permission-mode", sandbox_mode])
+            .arg("--replay")
+            .arg(replay_script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(script) = replay_script {
-            command.arg("--replay").arg(script);
-        }
         let mut child = command
             .spawn()
             .map_err(|error| ParityError::Wire(format!("spawn {}: {error}", binary.display())))?;

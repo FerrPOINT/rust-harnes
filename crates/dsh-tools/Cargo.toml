@@ -5,6 +5,7 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-attachment.workspace = true
 dsh-protocol.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true

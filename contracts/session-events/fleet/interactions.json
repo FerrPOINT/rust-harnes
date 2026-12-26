@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/session-events/fleet/interactions.json",
+  "$defs": {
+    "envelope": {
+      "type": "object",
+      "properties": {
+        "type": {"type": "string"},
+        "seq": {"$ref": "../../common/ids.json#/$defs/sessionSeq"},
+        "time": {"type": "integer"},
+        "data": {"type": "object"},
+        "ignorable": {"const": true}
+      },
+      "required": ["type", "seq", "time", "data"],
+      "additionalProperties": false
+    },
+    "question": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "question": {"type": "string"},
+        "header": {"type": "string"},
+        "detail": {"type": "string"},
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"label": {"type": "string"}, "description": {"type": "string"}},
+            "required": ["label"],
+            "additionalProperties": false
+          }
+        },
+        "multiSelect": {"type": "boolean"},
+        "allowCustom": {"type": "boolean"}
+      },
+      "required": ["id", "question", "multiSelect", "allowCustom"],
+      "additionalProperties": false
+    },
+    "requested": {
+      "$ref": "#/$defs/envelope",
+      "properties": {
+        "type": {"const": "fleet/interaction-requested"},
+        "data": {
+          "oneOf": [
+            {
+              "properties": {
+                "kind": {"const": "approval"},
+                "requestId": {"type": "string", "format": "uuid"},
+                "prompt": {"type": "string"}
+              },
+              "required": ["kind", "requestId", "prompt"],
+              "additionalProperties": false
+            },
+            {
+              "properties": {
+                "kind": {"const": "question"},
+                "requestId": {"type": "string", "format": "uuid"},
+                "questions": {"type": "array", "items": {"$ref": "#/$defs/question"}}
+              },
+              "required": ["kind", "requestId", "questions"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      }
+    },
+    "closed": {
+      "$ref": "#/$defs/envelope",
+      "properties": {
+        "type": {"const": "fleet/interaction-closed"},
+        "data": {
+          "properties": {
+            "kind": {"enum": ["approval", "question"]},
+            "requestId": {"type": "string", "format": "uuid"},
+            "answered": {"type": "boolean"}
+          },
+          "required": ["kind", "requestId", "answered"],
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

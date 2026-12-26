@@ -1,0 +1,1818 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-rs.invalid/contracts/common/ssh-helper.json",
+  "title": "Native SSH helper protocol v5",
+  "description": "UTF-8 JSON with a four-byte big-endian size. The payload must be positive and at most 64 MiB.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "hello"
+        },
+        "params": {
+          "$ref": "#/$defs/HelloRequest"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "heartbeat"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "close"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "fs.resolve"
+        },
+        "params": {
+          "$ref": "#/$defs/ResolveRequest"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "fs.readText"
+        },
+        "params": {
+          "$ref": "#/$defs/ReadTextRequest"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": { "const": "request" },
+        "id": { "type": "string", "format": "uuid" },
+        "method": { "const": "fs.readImage" },
+        "params": { "$ref": "#/$defs/ReadImageRequest" }
+      },
+      "required": ["type", "id", "method", "params"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "fs.directory"
+        },
+        "params": {
+          "$ref": "#/$defs/ResolveRequest"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "fs.tools"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "fs.invoke"
+        },
+        "params": {
+          "$ref": "#/$defs/FileToolCall"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "skill.list"
+        },
+        "params": {
+          "$ref": "#/$defs/SkillList"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "skill.get"
+        },
+        "params": {
+          "$ref": "#/$defs/SkillGet"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "lsp.configure"
+        },
+        "params": {
+          "$ref": "#/$defs/LspConfig"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "lsp.invoke"
+        },
+        "params": {
+          "$ref": "#/$defs/LspCall"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "process.prepare"
+        },
+        "params": {
+          "$ref": "#/$defs/ProcessRequest"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "process.start"
+        },
+        "params": {
+          "$ref": "#/$defs/ProcessId"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "process.writeInput"
+        },
+        "params": {
+          "$ref": "#/$defs/ProcessWrite"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "process.readOutput"
+        },
+        "params": {
+          "$ref": "#/$defs/ProcessRead"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "process.done"
+        },
+        "params": {
+          "$ref": "#/$defs/ProcessId"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "process.terminate"
+        },
+        "params": {
+          "$ref": "#/$defs/ProcessId"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.open"
+        },
+        "params": {
+          "$ref": "#/$defs/TerminalOpen"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.send"
+        },
+        "params": {
+          "$ref": "#/$defs/TerminalSend"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.sendFrame"
+        },
+        "params": {
+          "$ref": "#/$defs/TerminalSendFrame"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.read"
+        },
+        "params": {
+          "$ref": "#/$defs/TerminalRead"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.resize"
+        },
+        "params": {
+          "$ref": "#/$defs/TerminalResize"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.signal"
+        },
+        "params": {
+          "$ref": "#/$defs/TerminalSignal"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.list"
+        },
+        "params": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "method": {
+          "const": "terminal.close"
+        },
+        "params": {
+          "$ref": "#/$defs/TerminalId"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "cancel"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "result"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "value": {
+          "$ref": "json-value.json#/$defs/jsonValue"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "error": {
+          "$ref": "#/$defs/Failure"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "HelloRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 5
+        },
+        "workspace": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "leaseMs": {
+          "type": "integer",
+          "minimum": 3000,
+          "maximum": 600000
+        },
+        "processMode": {
+          "$ref": "#/$defs/ProcessMode"
+        }
+      },
+      "required": [
+        "protocol",
+        "workspace",
+        "leaseMs"
+      ],
+      "additionalProperties": false
+    },
+    "ResolveRequest": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "Target": {
+      "type": "object",
+      "properties": {
+        "targetKey": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "displayPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "targetKey",
+        "displayPath"
+      ],
+      "additionalProperties": false
+    },
+    "ReadTextRequest": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "ReadImageRequest": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "cwd": { "type": "string", "pattern": "^/[^\\u0000]*$" },
+        "declared": { "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+        "maxFrameBytes": { "type": "integer", "minimum": 1, "maximum": 67108864 }
+      },
+      "required": ["path", "cwd", "maxFrameBytes"],
+      "additionalProperties": false
+    },
+    "ReadImageResult": {
+      "description": "Value of a successful fs.readImage result.",
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "pattern": "^/[^\\u0000]*$" },
+        "reference": { "$ref": "message.json#/$defs/imageAttachmentRef" },
+        "data": { "type": "string", "contentEncoding": "base64" }
+      },
+      "required": ["path", "reference", "data"],
+      "additionalProperties": false
+    },
+    "Empty": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "Hello": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 5
+        },
+        "hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "platform": {
+          "enum": [
+            "linux",
+            "darwin"
+          ]
+        },
+        "workspace": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "processMode": {
+          "$ref": "#/$defs/ProcessMode"
+        }
+      },
+      "required": [
+        "protocol",
+        "hash",
+        "platform",
+        "workspace"
+      ],
+      "additionalProperties": false
+    },
+    "Failure": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessMode": {
+      "enum": [
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ]
+    },
+    "ProcessId": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessRequest": {
+      "type": "object",
+      "properties": {
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000]*$"
+          }
+        },
+        "cwd": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "stdin": {
+          "$ref": "#/$defs/ProcessInput"
+        },
+        "stdoutMaxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8388608
+        },
+        "stderrMaxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8388608
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "stdoutStream": {
+          "type": "boolean",
+          "default": false
+        },
+        "stderrStream": {
+          "type": "boolean",
+          "default": false
+        },
+        "controlStream": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "argv",
+        "cwd",
+        "stdin",
+        "stdoutMaxBytes",
+        "stderrMaxBytes"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessStarted": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "pid"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessOutput": {
+      "type": "object",
+      "properties": {
+        "tail": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "totalBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tail",
+        "totalBytes"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessResult": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timedOut": {
+          "type": "boolean"
+        },
+        "stdout": {
+          "$ref": "#/$defs/ProcessOutput"
+        },
+        "stderr": {
+          "$ref": "#/$defs/ProcessOutput"
+        }
+      },
+      "required": [
+        "exitCode",
+        "signal",
+        "timedOut",
+        "stdout",
+        "stderr"
+      ],
+      "additionalProperties": false
+    },
+    "TerminalId": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^terminal-[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "TerminalOpen": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "required": [
+        "cwd"
+      ],
+      "additionalProperties": false
+    },
+    "TerminalSend": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^terminal-[0-9a-f]{32}$"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "submit": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "submit"
+      ],
+      "additionalProperties": false
+    },
+    "TerminalSendFrame": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^terminal-[0-9a-f]{32}$"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "startLine": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "statusPrefix": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600000
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "startLine",
+        "statusPrefix",
+        "timeoutMs"
+      ],
+      "additionalProperties": false
+    },
+    "TerminalRead": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^terminal-[0-9a-f]{32}$"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "offset",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "TerminalResize": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^terminal-[0-9a-f]{32}$"
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "required": [
+        "id",
+        "rows",
+        "cols"
+      ],
+      "additionalProperties": false
+    },
+    "TerminalSignal": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^terminal-[0-9a-f]{32}$"
+        },
+        "signal": {
+          "$ref": "terminal.json#/$defs/signal"
+        }
+      },
+      "required": [
+        "id",
+        "signal"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessInput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "null"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "bytes"
+            },
+            "base64": {
+              "type": "string",
+              "contentEncoding": "base64",
+              "maxLength": 11184812
+            }
+          },
+          "required": [
+            "kind",
+            "base64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "stream"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ProcessRead": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "stream": {
+          "enum": [
+            "stdout",
+            "stderr",
+            "control"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        }
+      },
+      "required": [
+        "id",
+        "stream",
+        "offset"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessWrite": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "stream": {
+          "enum": [
+            "stdin",
+            "control"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "maxLength": 21848
+        },
+        "eof": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "stream",
+        "offset",
+        "data",
+        "eof"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "eof": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "ProcessWritten": {
+      "type": "object",
+      "properties": {
+        "nextOffset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        }
+      },
+      "required": [
+        "nextOffset"
+      ],
+      "additionalProperties": false
+    },
+    "ProcessChunk": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "maxLength": 21848
+        },
+        "nextOffset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "eof": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "nextOffset",
+        "eof"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "eof": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "const": ""
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "data": {
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "FileToolCall": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "$ref": "json-value.json#/$defs/jsonValue"
+        }
+      },
+      "required": [
+        "cwd",
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "SkillList": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        }
+      },
+      "required": [
+        "cwd"
+      ],
+      "additionalProperties": false
+    },
+    "SkillGet": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        }
+      },
+      "required": [
+        "cwd",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "SkillInvocation": {
+      "type": "object",
+      "properties": {
+        "modelInvocable": {
+          "type": "boolean"
+        },
+        "userInvocable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "modelInvocable",
+        "userInvocable"
+      ],
+      "additionalProperties": false
+    },
+    "SkillSummary": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "whenToUse": {
+          "type": "string"
+        },
+        "invocation": {
+          "$ref": "#/$defs/SkillInvocation"
+        },
+        "source": {
+          "enum": [
+            "project-dsh",
+            "project-agents"
+          ]
+        },
+        "provider": {
+          "const": "ssh-project"
+        },
+        "resourceBase": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "directory"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/[^\\u0000]*$"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "invocation",
+        "source",
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "SkillDefinition": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "whenToUse": {
+          "type": "string"
+        },
+        "invocation": {
+          "$ref": "#/$defs/SkillInvocation"
+        },
+        "source": {
+          "enum": [
+            "project-dsh",
+            "project-agents"
+          ]
+        },
+        "provider": {
+          "const": "ssh-project"
+        },
+        "resourceBase": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "directory"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/[^\\u0000]*$"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "content": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "invocation",
+        "source",
+        "provider",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "ToolResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "success"
+            },
+            "value": {
+              "$ref": "json-value.json#/$defs/jsonValue"
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "message.json#/$defs/contentBlock"
+              }
+            },
+            "meta": {
+              "$ref": "json-value.json#/$defs/jsonValue"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "content"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "failure"
+            },
+            "message": {
+              "type": "string"
+            },
+            "error": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "code"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "LspServer": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "extensionToLanguage": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "initializationOptions": {
+          "$ref": "json-value.json#/$defs/jsonValue"
+        },
+        "configuration": {
+          "$ref": "json-value.json#/$defs/jsonValue"
+        }
+      },
+      "required": [
+        "command",
+        "extensionToLanguage"
+      ],
+      "additionalProperties": false
+    },
+    "LspConfig": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/LspServer"
+          }
+        },
+        "maxLocations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "maxResultChars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "maxMessageBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "maxDocumentBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "shutdownTimeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "additionalProperties": false
+    },
+    "LspCall": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "pattern": "^/[^\\u0000]*$"
+        },
+        "arguments": {
+          "$ref": "json-value.json#/$defs/jsonValue"
+        }
+      },
+      "required": [
+        "cwd",
+        "arguments"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "x-source": "packages/ssh/ssh/src/protocol.ts and src/schemas.ts; v5 adds normalized image transfer to the native helper",
+  "x-results": {
+    "hello": {
+      "$ref": "#/$defs/Hello"
+    },
+    "fs.resolve": {
+      "$ref": "#/$defs/Target"
+    },
+    "fs.readText": {
+      "type": "string"
+    },
+    "process.prepare": {
+      "$ref": "#/$defs/ProcessId"
+    },
+    "process.start": {
+      "$ref": "#/$defs/ProcessStarted"
+    },
+    "process.done": {
+      "$ref": "#/$defs/ProcessResult"
+    },
+    "process.terminate": {
+      "type": "null"
+    },
+    "terminal.open": {
+      "$ref": "terminal.json#/$defs/open"
+    },
+    "terminal.send": {
+      "$ref": "terminal.json#/$defs/send"
+    },
+    "terminal.sendFrame": {
+      "$ref": "terminal.json#/$defs/send"
+    },
+    "terminal.read": {
+      "$ref": "terminal.json#/$defs/page"
+    },
+    "terminal.resize": {
+      "type": "null"
+    },
+    "terminal.signal": {
+      "$ref": "terminal.json#/$defs/signalResult"
+    },
+    "terminal.list": {
+      "type": "array",
+      "items": {
+        "$ref": "terminal.json#/$defs/session"
+      }
+    },
+    "terminal.close": {
+      "type": "null"
+    },
+    "process.writeInput": {
+      "$ref": "#/$defs/ProcessWritten"
+    },
+    "process.readOutput": {
+      "$ref": "#/$defs/ProcessChunk"
+    },
+    "fs.directory": {
+      "$ref": "#/$defs/Target"
+    },
+    "fs.tools": {
+      "type": "array",
+      "items": {
+        "$ref": "llm.json#/$defs/toolSchema"
+      }
+    },
+    "fs.invoke": {
+      "$ref": "#/$defs/ToolResult"
+    },
+    "skill.list": {
+      "type": "object",
+      "properties": {
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillSummary"
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "skills",
+        "complete"
+      ],
+      "additionalProperties": false
+    },
+    "skill.get": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SkillDefinition"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "lsp.configure": {
+      "$ref": "llm.json#/$defs/toolSchema"
+    },
+    "lsp.invoke": {
+      "$ref": "#/$defs/ToolResult"
+    }
+  }
+}

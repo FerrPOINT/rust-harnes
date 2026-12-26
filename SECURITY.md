@@ -2,9 +2,10 @@
 
 ## Статус
 
-Проект на этапе каркаса (фаза 0 плана переписывания): исполняемого
-пользовательского runtime ещё нет, сетевая поверхность не поднята.
-Production-readiness не заявляется.
+Кандидат Rust включает CLI, JSON-RPC SDK по stdio и WebSocket, а также
+Fleet HTTP/SSE с обязательным bearer-токеном. Приёмка на стенде Fleet
+и подключение к реальному DeepSeek отслеживаются в
+[PDLC-89](https://pdlc.azhukov-dev.ru/tracker/issues/8f91d178-1752-4aec-ac31-1d321ee7e38c).
 
 ## Что уже учитывается по design
 

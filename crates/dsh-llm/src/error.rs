@@ -34,8 +34,14 @@ pub mod codes {
     pub const CONTENT_REFUSED: &str = "CONTENT_REFUSED";
     /// The request exceeds the model context window.
     pub const CONTEXT_WINDOW_EXCEEDED: &str = "CONTEXT_WINDOW_EXCEEDED";
+    /// History could not be reduced to the destination model's budget.
+    pub const MODEL_SWITCH_COMPACTION_FAILED: &str = "MODEL_SWITCH_COMPACTION_FAILED";
+    /// The route needs older input image occurrences omitted before retry.
+    pub const IMAGE_OFFLOAD_REQUIRED: &str = "IMAGE_OFFLOAD_REQUIRED";
     /// A completed response carried no content blocks at all.
     pub const EMPTY_RESPONSE: &str = "EMPTY_RESPONSE";
+    /// The provider rejected a Files API operation.
+    pub const FILES_API: &str = "FILES_API";
     /// Configuration is invalid; fails loud at load/resolve time.
     pub const INVALID_CONFIG: &str = "INVALID_CONFIG";
     /// A supplied credential is malformed (distinct from a missing one).
@@ -44,6 +50,8 @@ pub mod codes {
     pub const INVALID_REPLAY_STATE: &str = "INVALID_REPLAY_STATE";
     /// The assembled request cannot be represented or is internally invalid.
     pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
+    /// A successful provider response did not contain the expected object.
+    pub const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
     /// A prepared call was reused, mismatched, or routed to another adapter.
     pub const INVALID_PREPARED_CALL: &str = "INVALID_PREPARED_CALL";
     /// Completed tool-call arguments are not one JSON object.
@@ -173,6 +181,11 @@ impl LlmError {
     /// Attaches the provider-issued request id.
     pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
         self.0.request_id = Some(ProviderRequestId::new(request_id));
+        self
+    }
+
+    pub(crate) fn with_image_offload(mut self, count: i64) -> Self {
+        self.0.offload_images = Some(count);
         self
     }
 

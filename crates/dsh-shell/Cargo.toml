@@ -5,14 +5,24 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-loop.workspace = true
 dsh-protocol.workspace = true
+dsh-sandbox.workspace = true
+dsh-remote.workspace = true
 dsh-tools.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tokio.workspace = true

@@ -2,11 +2,9 @@
 
 Rust-порт трёх capability TypeScript-харнессы DeepSeek: todo
 (`packages/todo/tool-todo`), plan (`packages/plan/plan-mode`) и goal
-(`packages/goal/goal` + `packages/goal/tool-goal`). Все три коммитят через
-одну границу session-лога (`SessionLog`); интеграционный слой привязывает её
-к живой сессии (`LoopSession` из dsh-loop), тесты используют in-memory лог.
-Единая точка входа `TodoPlanGoalTools` строит три capability над одним логом
-и регистрирует их пять инструментов — по образцу `FsTools`/`ShellTools`.
+(`packages/goal/goal` + `packages/goal/tool-goal`). Пакет определяет события,
+проекции и инструменты. В обычном SDK цель обслуживает `LoopSession`
+через `GoalToolSession`. Тесты пакета используют журнал в памяти.
 
 ## Состав
 
@@ -38,9 +36,11 @@ Event-sourced домен цели сессии: каждая мутация ко
 событие `goal/change` (версия 1, операции create/edit/pause/resume/complete/
 block/clear), чтение — строгий replay fold `fold_goal` с правилами TS
 (`GOAL_STATE_CORRUPT` при нарушении ревизий, счётчиков, таймстампов и
-допуска goal-раундов). `GoalService` — CAS-мутации по точному
-`{id, revision}`-ref, клэмп таймстампов при обратном ходе часов,
-process-local активация продолжения (`GoalActivation`, не персистится).
+допуска goal-раундов). `prepare_goal_change` проверяет ID, ревизию
+и допустимость операции. `LoopSession` применяет ту же проверку к
+командам и инструментам под блокировкой журнала. После восстановления
+журнал возвращает состояние цели и счётчик. Возобновление запускает
+автоматические раунды в текущем процессе.
 Модельные инструменты `get_goal`/`create_goal`/`update_goal` с авторитетом
 открытого хода из закоммиченного лога (`open_turn_authority`): прямой
 человеческий ход либо точный текущий goal-раунд; `complete`/`blocked` в
@@ -97,22 +97,17 @@ wrap-up контекст сравниваются с golden-строками ver
 - **`exit_plan_mode` коммитит `plan/mode { active: false }` сразу** при
   одобрении, а не на следующем pre-step: порядок строк в логе отличается от
   TS (там событие после `tool/result`), итоговое состояние совпадает.
-- **Авторитет goal-инструментов выводится из лога** (открытый ход, прямое
-  человеческое сообщение, точный goal-раунд) вместо реестра живых агентов;
-  процессная активация — `set_activation` владельцем драйвера.
+- **Права инструментов цели** следуют из открытого хода, прямого
+  сообщения пользователя или точного раунда цели. SDK также проверяет
+  область вызова инструмента и принадлежность к корневому ходу.
 
 ## Не портировано (открытые гейты)
 
-- Обработчики команд `/plan` и `/goal` с очередями pending-selection,
-  коммитящимися на pre-step; команда `/goal` и goal-round-драйвер —
-  интеграция agent-loop.
-- Секции системного промпта (`plan:policy`/`plan:status`, todo/goal
-  guidance) и прогрессивное раскрытие инструментов `AgentToolRegistry`.
+- Оставшиеся секции системного промпта (`plan:status`, todo guidance)
+  и прогрессивное раскрытие инструментов `AgentToolRegistry`.
 - Todo stale-list reminder (`reminder.ts` — инъекции из наблюдения шагов).
 - `PLAN_REVIEW_INTERRUPTED` (перезагрузка plugin-файбера) и
   `PLAN_STATE_UNAVAILABLE`.
 - Typert remote-фасад goal-домена и live-эмиссии `goal/changed` /
   `goal/activation-changed` (session event bus уже рассылает каждый
   закоммиченный `goal/change`).
-- Проверки живого агента и driver-identity (`GOAL_AGENT_NOT_LIVE`,
-  subagent-origin) — принадлежат интеграции с dsh-loop.

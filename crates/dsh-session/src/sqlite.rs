@@ -329,7 +329,7 @@ async fn insert_record(
     id: &str,
     record: &SessionRecord,
 ) -> Result<(), SessionError> {
-    let seq = crate::migration::record_seq(record).ok_or_else(|| {
+    let (seq, _) = record.coordinates().ok_or_else(|| {
         SessionError::InvalidInput("append batch must not contain a header row".to_string())
     })?;
     let json = serde_json::to_string(record).map_err(|error| {
@@ -337,7 +337,7 @@ async fn insert_record(
     })?;
     sqlx::query("INSERT INTO events (session_id, seq, record) VALUES (?, ?, ?)")
         .bind(id)
-        .bind(seq as i64)
+        .bind(seq.0 as i64)
         .bind(json)
         .execute(&mut **transaction)
         .await
@@ -349,11 +349,7 @@ async fn insert_record(
 fn decode_record(id: &str, json: &str) -> Result<SessionRecord, SessionError> {
     let value: Value = serde_json::from_str(json)
         .map_err(|error| SessionError::Corruption(format!("stored record is not JSON: {error}")))?;
-    SessionRecord::from_value(value).map_err(|error| {
-        SessionError::Corruption(format!(
-            "stored session \"{id}\" failed validation: {error}"
-        ))
-    })
+    crate::store::decode_stored_record(id, value)
 }
 
 /// One open channel of the SQLite backend.

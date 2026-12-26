@@ -5,12 +5,22 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+dsh-config.workspace = true
+dsh-attachment.workspace = true
+dsh-compaction.workspace = true
 dsh-protocol.workspace = true
 dsh-session.workspace = true
 dsh-events.workspace = true
+dsh-fs.workspace = true
+dsh-remote.workspace = true
 dsh-llm.workspace = true
+dsh-mcp.workspace = true
 dsh-tools.workspace = true
+dsh-todo-plan-goal.workspace = true
 dsh-loop.workspace = true
+dsh-sandbox.workspace = true
+dsh-shell.workspace = true
+dsh-skill.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -19,6 +29,7 @@ async-trait.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 clap.workspace = true
+chrono.workspace = true
 tracing-subscriber.workspace = true
 # Cancellation tokens shared with dsh-llm provider calls (precedent: dsh-loop).
 tokio-util = "0.7"
@@ -26,8 +37,17 @@ tokio-util = "0.7"
 # framework dependency (offline-resolvable versions already in the lockfile).
 sha1 = "0.10"
 base64 = "0.22"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+futures-util = "0.3"
+sha2 = "0.10"
+hmac = "0.12"
+reqwest.workspace = true
+url = "2.5"
+subtle = "2"
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-# Scratch directories for wire-test session stores.
-tempfile = "3"

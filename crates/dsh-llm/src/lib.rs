@@ -11,6 +11,7 @@
 pub mod assembler;
 pub mod assistant_stream;
 pub mod attribution;
+pub mod chat_completions;
 pub mod deepseek;
 pub mod error;
 pub mod meter;

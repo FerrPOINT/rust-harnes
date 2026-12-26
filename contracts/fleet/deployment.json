@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fleet Control deployment descriptor",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deploymentId", "revision", "provider", "model", "cwd", "patches", "port", "tokenFile"],
+  "properties": {
+    "deploymentId": { "type": "string", "format": "uuid" },
+    "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "provider": { "type": "string" },
+    "model": { "type": "string" },
+    "cwd": { "const": "/workspace" },
+    "patches": { "const": ["/etc/dsh/agent.patch.yml"] },
+    "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+    "tokenFile": { "const": "/etc/dsh/fleet.token" },
+    "hubCallbackOrigin": { "type": "string" },
+    "workflowEnvKeys": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "workspaceCommandSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "workspaceGitEnv": { "type": "object", "additionalProperties": { "type": "string" } },
+    "researchPolicySha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  },
+  "dependentRequired": {
+    "workspaceCommandSha256": ["workspaceGitEnv"],
+    "workspaceGitEnv": ["workspaceCommandSha256"]
+  }
+}

@@ -38,10 +38,12 @@ pub enum CliError {
     },
     /// No provider credential is available.
     #[error(
-        "dsh-rs: no DeepSeek API key: set the {API_KEY_ENV} environment variable \
-         (the config file never carries credentials)"
+        "dsh-rs: no DeepSeek API key: set {API_KEY_ENV} in the credential store or launch environment"
     )]
     MissingCredential,
+    /// The harness could not load its credential sources.
+    #[error("dsh-rs: {0}")]
+    Credentials(#[from] dsh_config::CredentialError),
     /// An invocation combination the selected profile does not accept.
     #[error("{0}")]
     Usage(String),
@@ -51,6 +53,9 @@ pub enum CliError {
     /// Provider configuration or streaming failure.
     #[error("dsh-rs: llm: {0}")]
     Llm(#[from] LlmError),
+    /// An operator-configured MCP server could not start.
+    #[error("dsh-rs: {0}")]
+    Mcp(#[from] dsh_mcp::McpError),
     /// Agent loop failure.
     #[error("dsh-rs: {0}")]
     Loop(#[from] LoopError),

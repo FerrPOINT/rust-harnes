@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DSH model-facing LSP query and normalized response",
+  "$defs": {
+    "query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "file_path", "line", "character"],
+      "properties": {
+        "operation": { "enum": ["goToDefinition", "findReferences", "goToImplementation", "hover"] },
+        "file_path": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "character": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "position": {
+      "type": "object",
+      "required": ["line", "character"],
+      "properties": {
+        "line": { "type": "integer", "minimum": 0 },
+        "character": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" }
+      }
+    },
+    "location": {
+      "type": "object",
+      "required": ["uri", "range"],
+      "properties": {
+        "uri": { "type": "string" },
+        "range": { "$ref": "#/$defs/range" }
+      }
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "locations", "resolvedWorkspaceUri"],
+          "properties": {
+            "kind": { "const": "locations" },
+            "locations": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+            "resolvedWorkspaceUri": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "hover"],
+          "properties": {
+            "kind": { "const": "hover" },
+            "hover": {
+              "type": ["object", "null"],
+              "required": ["contents"],
+              "properties": {
+                "contents": { "type": "string" },
+                "range": { "$ref": "#/$defs/range" }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

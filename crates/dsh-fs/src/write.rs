@@ -74,9 +74,10 @@ fn format_write_output(display_path: &str, operation: &str) -> String {
 /// Decode the current file content for the diff basis, or report `create`.
 /// Returns `(operation, before)`.
 fn read_before(
+    dir: &cap_std::fs::Dir,
     target: &crate::policy::ResolvedTarget,
 ) -> Result<(&'static str, Option<String>), FsError> {
-    let exists = std::fs::metadata(&target.absolute);
+    let exists = dir.metadata(&target.relative);
     let metadata = match exists {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -90,7 +91,8 @@ fn read_before(
             path: target.display.clone(),
         });
     }
-    let bytes = std::fs::read(&target.absolute)
+    let bytes = dir
+        .read(&target.relative)
         .map_err(|error| FsError::from_io(&error, "read", &target.display))?;
     let text = String::from_utf8(bytes).map_err(|_| FsError::NotText {
         verb: "read",
@@ -134,14 +136,17 @@ impl Tool for WriteTool {
         )?;
         let (file_path, content) = parse_write_args(args)?;
         let target = self.ctx.policy.resolve(&file_path)?;
-        let (operation, before) = read_before(&target)?;
+        let dir = &self.ctx.policy.dir;
+        let (operation, before) = read_before(dir, &target)?;
         // The TS staged writer publishes into missing directories too (the
         // golden corpus records a create under a fresh `src/`).
-        if let Some(parent) = target.absolute.parent() {
-            std::fs::create_dir_all(parent)
+        if let Some(parent) = target.relative.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            dir.create_dir_all(parent)
                 .map_err(|error| FsError::from_io(&error, "write", &target.display))?;
         }
-        std::fs::write(&target.absolute, &content)
+        dir.write(&target.relative, &content)
             .map_err(|error| FsError::from_io(&error, "write", &target.display))?;
         Ok(json!({
             "path": target.display,

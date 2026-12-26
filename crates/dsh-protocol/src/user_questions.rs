@@ -1,6 +1,6 @@
 //! AskUserQuestion vocabulary (`contracts/common/user-questions.json`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ids::ToolCallId;
 
@@ -117,8 +117,16 @@ pub struct AnswerItem {
     /// Labels of the selected options.
     pub selected: Vec<String>,
     /// Free-form custom answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "custom_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub custom: Option<String>,
+}
+
+fn custom_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 /// Answers to an AskUserQuestion request (`answer`).

@@ -8,19 +8,21 @@
 //!
 //! The TS backend's zstd compression, segmented/cold storage and derived
 //! readers are not ported; a `.zstd` artifact fails closed instead of being
-//! silently ignored. The cross-process file lease is replaced by an
-//! in-process claim set (documented in the crate README).
+//! silently ignored. An OS lock serializes writers by store and session id.
 
-use std::collections::HashSet;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use async_trait::async_trait;
-use dsh_protocol::ids::SessionId;
-use dsh_protocol::session::SessionHeader;
+use dsh_protocol::events::{
+    SandboxModeData, SessionEvent, SessionEventKind, WorkspaceRootChangeData,
+};
+use dsh_protocol::ids::{SessionId, SessionSeq};
+use dsh_protocol::session::{SessionHeader, SessionRecord};
+use fs4::{FileExt, TryLockError};
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use crate::CURRENT_FORMAT_VERSION;
 use crate::error::SessionError;
 use crate::migration::{
     generation_log_filename, header_line_value, load_jsonl_log, parse_generation_log_filename,
@@ -30,6 +32,7 @@ use crate::store::{
     CreateOptions, FormatStatus, LocationKind, SessionAccess, SessionHandle, SessionLocation,
     SessionSnapshot, SessionStore, validate_append_batch, validate_create,
 };
+use crate::{CURRENT_FORMAT_VERSION, StoredLog};
 
 /// Directory key for cwd-less sessions (TS `_no-cwd`).
 const NO_CWD_DIR: &str = "_no-cwd";
@@ -39,12 +42,12 @@ const PROJECT_SLUG_LIMIT: usize = 251;
 
 /// The one compressed suffix this port refuses explicitly.
 const ZSTD_SUFFIX: &str = ".jsonl.zstd";
+const WRITER_DIRECTORY: &str = ".writers";
 
 /// Filesystem JSONL session store (TS `JsonlSessionPersistence`).
+#[derive(Clone)]
 pub struct JsonlStore {
     root: PathBuf,
-    /// In-process single-writer claims, replacing the TS file lease.
-    claims: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 /// One selected generation of one session directory.
@@ -61,10 +64,18 @@ impl JsonlStore {
     /// Create a store rooted at `root`. The root is created lazily on the
     /// first write; an absent root reads as an empty store.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            claims: Arc::new(std::sync::Mutex::new(HashSet::new())),
-        }
+        Self { root: root.into() }
+    }
+
+    /// Resolve a store separately from the directory exposed to file tools.
+    /// Check existing links and parents without creating the store on error.
+    pub fn for_workspace(root: &Path, workspace: &Path) -> Result<Self, SessionError> {
+        Ok(Self::new(store_outside_workspace(root, workspace)?))
+    }
+
+    /// Validate another session's workspace against this store.
+    pub fn check_workspace(&self, workspace: &Path) -> Result<(), SessionError> {
+        store_outside_workspace(&self.root, workspace).map(drop)
     }
 
     /// The configured session root.
@@ -93,8 +104,8 @@ impl JsonlStore {
             let Some(name) = name.to_str() else { continue };
             if name.ends_with(ZSTD_SUFFIX) {
                 return Err(SessionError::FormatUnsupported(format!(
-                    "session artifact {} uses .zstd compression, which this port does not \
-                     support; use the TS backend or decompress the artifact first",
+                    "session artifact {} uses .zstd compression; import its source catalog \
+                     with dsh-rs import-sessions before selecting it as a Rust session store",
                     dir.join(name).display()
                 )));
             }
@@ -120,11 +131,12 @@ impl JsonlStore {
         let mut found: Option<FoundLog> = None;
         while let Some(project) = projects.next_entry().await.map_err(SessionError::Io)? {
             let project_path = project.path();
-            if !project
-                .file_type()
-                .await
-                .map_err(SessionError::Io)?
-                .is_dir()
+            if project.file_name() == WRITER_DIRECTORY
+                || !project
+                    .file_type()
+                    .await
+                    .map_err(SessionError::Io)?
+                    .is_dir()
             {
                 continue;
             }
@@ -165,23 +177,41 @@ impl JsonlStore {
         load_jsonl_log(&bytes, &[])
     }
 
-    /// Claim write ownership of one id (in-process lease).
-    fn claim(
-        &self,
-        id: &SessionId,
-    ) -> Result<Arc<std::sync::Mutex<HashSet<String>>>, SessionError> {
-        let claims = Arc::clone(&self.claims);
-        let mut guard = claims
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let claimed = guard.insert(id.as_str().to_string());
-        drop(guard);
-        if !claimed {
-            return Err(SessionError::AlreadyOwned {
+    /// Claim a session before reading its writable generation or creating it.
+    /// Keep the lock file in place: replacing it would let two writers lock
+    /// different inodes for the same session.
+    async fn claim(&self, id: &SessionId) -> Result<std::fs::File, SessionError> {
+        let directory = self.root.join(WRITER_DIRECTORY);
+        tokio::fs::create_dir_all(&directory).await?;
+        let id_text = encode_segment(id.as_str())?;
+        // Windows file names can alias by ASCII case and trailing dots.
+        #[cfg(windows)]
+        let id_text = id_text.trim_end_matches('.').to_ascii_lowercase();
+        let key = format!("{:x}", Sha256::digest(id_text));
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(key))
+            .await?
+            .into_std()
+            .await;
+        match FileExt::try_lock(&file) {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(SessionError::AlreadyOwned {
+                session_id: id.as_str().to_string(),
+            }),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    async fn require_absent(&self, id: &SessionId) -> Result<(), SessionError> {
+        if self.find_log(id).await?.is_some() {
+            return Err(SessionError::AlreadyExists {
                 session_id: id.as_str().to_string(),
             });
         }
-        Ok(claims)
+        Ok(())
     }
 
     /// Revision token from file metadata: changes whenever the bytes change.
@@ -196,6 +226,56 @@ impl JsonlStore {
     }
 }
 
+fn store_outside_workspace(root: &Path, workspace: &Path) -> Result<PathBuf, SessionError> {
+    let workspace = std::fs::canonicalize(workspace)?;
+    let root = resolve_store_path(&std::path::absolute(root)?)?;
+    if root.starts_with(&workspace) || workspace.starts_with(&root) {
+        return Err(SessionError::InvalidInput(format!(
+            "session store {} must be outside the tool workspace {}; move the existing \
+             session directory to a separate location and configure its new path",
+            root.display(),
+            workspace.display()
+        )));
+    }
+    Ok(root)
+}
+
+pub(crate) fn resolve_store_path(path: &Path) -> Result<PathBuf, SessionError> {
+    for ancestor in path.ancestors() {
+        match std::fs::canonicalize(ancestor) {
+            Ok(resolved) => {
+                if !std::fs::metadata(&resolved)?.is_dir() {
+                    return Err(SessionError::Io(std::io::Error::from(
+                        std::io::ErrorKind::NotADirectory,
+                    )));
+                }
+                let suffix = path.strip_prefix(ancestor).map_err(std::io::Error::other)?;
+                if suffix
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+                {
+                    return Err(SessionError::InvalidInput(format!(
+                        "invalid session store path {}",
+                        path.display()
+                    )));
+                }
+                return Ok(resolved.join(suffix));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(ancestor) {
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(other) => return Err(other.into()),
+                    Ok(_) => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(SessionError::Io(std::io::Error::from(
+        std::io::ErrorKind::NotFound,
+    )))
+}
+
 #[async_trait]
 impl SessionStore for JsonlStore {
     async fn create(
@@ -204,33 +284,11 @@ impl SessionStore for JsonlStore {
         options: CreateOptions,
     ) -> Result<Box<dyn SessionHandle>, SessionError> {
         let inherited = validate_create(header, &options)?;
-        if self.find_log(&header.id).await?.is_some() {
-            return Err(SessionError::AlreadyExists {
-                session_id: header.id.as_str().to_string(),
-            });
-        }
-        let claims = self.claim(&header.id)?;
-        let result = self.materialize(header, inherited, &options).await;
-        match result {
-            Ok((path, cursor)) => Ok(Box::new(JsonlHandle::new(
-                header.clone(),
-                inherited,
-                SessionAccess::Write,
-                ArtifactRef {
-                    path,
-                    source_version: CURRENT_FORMAT_VERSION,
-                },
-                cursor,
-                None,
-                claims,
-            ))),
-            Err(error) => {
-                // A failed creation releases acquired write ownership.
-                let mut guard = self.claims.lock().unwrap_or_else(|p| p.into_inner());
-                guard.remove(header.id.as_str());
-                Err(error)
-            }
-        }
+        let records = options
+            .parent_source
+            .as_ref()
+            .map_or(&[][..], |parent| &parent.events);
+        self.create_records(header, inherited, records).await
     }
 
     async fn open(
@@ -238,12 +296,24 @@ impl SessionStore for JsonlStore {
         id: &SessionId,
         access: SessionAccess,
     ) -> Result<Box<dyn SessionHandle>, SessionError> {
-        let found = self
+        let mut found = self
             .find_log(id)
             .await?
             .ok_or_else(|| SessionError::NotFound {
                 session_id: id.as_str().to_string(),
             })?;
+        let lease = if access == SessionAccess::Write {
+            let lease = self.claim(id).await?;
+            found = self
+                .find_log(id)
+                .await?
+                .ok_or_else(|| SessionError::NotFound {
+                    session_id: id.as_str().to_string(),
+                })?;
+            Some(lease)
+        } else {
+            None
+        };
         let stored = Self::load(&found).await?;
         let header = stored.header.clone();
         match access {
@@ -257,30 +327,22 @@ impl SessionStore for JsonlStore {
                 },
                 stored.records.len() as u64,
                 None,
-                Arc::clone(&self.claims),
+                None,
             ))),
             SessionAccess::Write => {
-                let claims = self.claim(id)?;
-                let result = self.prepare_write(&found, &stored).await;
-                match result {
-                    Ok((path, cursor, torn_tail)) => Ok(Box::new(JsonlHandle::new(
-                        header,
-                        stored.inherited_event_count,
-                        SessionAccess::Write,
-                        ArtifactRef {
-                            path,
-                            source_version: CURRENT_FORMAT_VERSION,
-                        },
-                        cursor,
-                        torn_tail,
-                        claims,
-                    ))),
-                    Err(error) => {
-                        let mut guard = self.claims.lock().unwrap_or_else(|p| p.into_inner());
-                        guard.remove(id.as_str());
-                        Err(error)
-                    }
-                }
+                let (path, cursor, torn_tail) = self.prepare_write(&found, &stored).await?;
+                Ok(Box::new(JsonlHandle::new(
+                    header,
+                    stored.inherited_event_count,
+                    SessionAccess::Write,
+                    ArtifactRef {
+                        path,
+                        source_version: CURRENT_FORMAT_VERSION,
+                    },
+                    cursor,
+                    torn_tail,
+                    lease,
+                )))
             }
         }
     }
@@ -300,11 +362,12 @@ impl SessionStore for JsonlStore {
             Err(error) => return Err(SessionError::Io(error)),
         };
         while let Some(project) = roots.next_entry().await.map_err(SessionError::Io)? {
-            if !project
-                .file_type()
-                .await
-                .map_err(SessionError::Io)?
-                .is_dir()
+            if project.file_name() == WRITER_DIRECTORY
+                || !project
+                    .file_type()
+                    .await
+                    .map_err(SessionError::Io)?
+                    .is_dir()
             {
                 continue;
             }
@@ -376,33 +439,126 @@ impl JsonlStore {
         })
     }
 
+    /// Publish the original workspace and its remote binding together so a
+    /// failed spawn cannot leave a session that looks local on recovery.
+    pub async fn create_remote(
+        &self,
+        header: &SessionHeader,
+        workspace: WorkspaceRootChangeData,
+        sandbox: SandboxModeData,
+    ) -> Result<Box<dyn SessionHandle>, SessionError> {
+        let inherited = validate_create(header, &CreateOptions::default())?;
+        if header.cwd.as_deref() != Some(workspace.cwd.as_str())
+            || workspace
+                .environment
+                .as_ref()
+                .is_none_or(|env| env.cwd != workspace.cwd || env.id.is_empty())
+        {
+            return Err(SessionError::InvalidInput(
+                "invalid initial remote workspace binding".into(),
+            ));
+        }
+        let records = [
+            SessionEventKind::WorkspaceRootChange(workspace),
+            SessionEventKind::SandboxMode(sandbox),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| {
+            SessionRecord::Event(Box::new(SessionEvent {
+                seq: SessionSeq(index as u64),
+                time: header.created_at,
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+                kind,
+            }))
+        })
+        .collect::<Vec<_>>();
+        self.create_records(header, inherited, &records).await
+    }
+
+    async fn create_records(
+        &self,
+        header: &SessionHeader,
+        inherited: u64,
+        records: &[SessionRecord],
+    ) -> Result<Box<dyn SessionHandle>, SessionError> {
+        self.require_absent(&header.id).await?;
+        let lease = self.claim(&header.id).await?;
+        self.require_absent(&header.id).await?;
+        let (path, cursor) = self.materialize(header, inherited, records).await?;
+        Ok(Box::new(JsonlHandle::new(
+            header.clone(),
+            inherited,
+            SessionAccess::Write,
+            ArtifactRef {
+                path,
+                source_version: CURRENT_FORMAT_VERSION,
+            },
+            cursor,
+            None,
+            Some(lease),
+        )))
+    }
     /// Materialize a new session: header line plus the optional fork history,
     /// written eagerly (deviation from TS deferred materialization).
     async fn materialize(
         &self,
         header: &SessionHeader,
         inherited: u64,
-        options: &CreateOptions,
+        records: &[SessionRecord],
     ) -> Result<(PathBuf, u64), SessionError> {
-        let dir = self
-            .project_dir(header.cwd.as_deref())
-            .join(encode_segment(header.id.as_str())?);
+        let dir = self.session_directory(header)?;
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(SessionError::Io)?;
         let path = dir.join(generation_log_filename(CURRENT_FORMAT_VERSION));
-        let mut lines = String::new();
-        lines.push_str(&header_line(header, inherited)?);
-        let records: &[dsh_protocol::session::SessionRecord] = options
-            .parent_source
-            .as_ref()
-            .map_or(&[], |parent| &parent.events);
-        for record in records {
-            lines.push_str(&record_line(record)?);
-            lines.push('\n');
-        }
-        write_new_file(&path, lines.as_bytes()).await?;
+        let mut bytes = Vec::new();
+        write_log(&mut bytes, header, inherited, records)?;
+        write_new_file(&path, &bytes).await?;
         Ok((path, records.len() as u64))
+    }
+
+    fn session_directory(&self, header: &SessionHeader) -> Result<PathBuf, SessionError> {
+        Ok(self
+            .project_dir(header.cwd.as_deref())
+            .join(encode_segment(header.id.as_str())?))
+    }
+
+    /// Stage a validated log in a private, unpublished import store.
+    pub(crate) fn stage_import(&self, log: &StoredLog) -> Result<PathBuf, SessionError> {
+        let dir = self.session_directory(&log.header)?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(generation_log_filename(CURRENT_FORMAT_VERSION));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let mut output = BufWriter::new(file);
+        write_log(
+            &mut output,
+            &log.header,
+            log.inherited_event_count,
+            &log.records,
+        )?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
+        drop(output);
+
+        let verified = load_jsonl_log(&std::fs::read(&path)?, &[])?;
+        if verified.header != log.header
+            || verified.inherited_event_count != log.inherited_event_count
+            || verified.records != log.records
+        {
+            return Err(SessionError::Corruption(format!(
+                "import readback differs for session \"{}\"",
+                log.header.id
+            )));
+        }
+        sync_directory(&dir)?;
+        sync_directory(&self.project_dir(log.header.cwd.as_deref()))?;
+        Ok(path)
     }
 
     /// Prepare a write open: publish a migrated v4 file for a legacy source
@@ -426,15 +582,37 @@ impl JsonlStore {
         }
         // Publish the migrated log next to the historical file (atomic rename;
         // the historical generation is never moved or deleted).
-        let mut lines = String::new();
-        lines.push_str(&header_line(&stored.header, stored.inherited_event_count)?);
-        for record in &stored.records {
-            lines.push_str(&record_line(record)?);
-            lines.push('\n');
-        }
-        write_new_file(&current_path, lines.as_bytes()).await?;
+        let mut bytes = Vec::new();
+        write_log(
+            &mut bytes,
+            &stored.header,
+            stored.inherited_event_count,
+            &stored.records,
+        )?;
+        write_new_file(&current_path, &bytes).await?;
         Ok((current_path, stored.records.len() as u64, None))
     }
+}
+
+fn write_log(
+    mut output: impl Write,
+    header: &SessionHeader,
+    inherited: u64,
+    records: &[SessionRecord],
+) -> Result<(), SessionError> {
+    output.write_all(header_line(header, inherited)?.as_bytes())?;
+    for record in records {
+        writeln!(output, "{}", record_line(record)?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_directory(path: &Path) -> Result<(), SessionError> {
+    #[cfg(unix)]
+    std::fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Serialize the physical header line (with trailing newline).
@@ -470,7 +648,6 @@ struct JsonlHandle {
     /// The artifact this handle is bound to.
     artifact: ArtifactRef,
     state: Mutex<HandleState>,
-    claims: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 /// The resolved artifact a handle is bound to.
@@ -484,12 +661,14 @@ struct ArtifactRef {
 
 struct HandleState {
     closed: bool,
+    /// The published log and catalog path have been synced on this handle.
+    directory_synced: bool,
     /// Next expected seq for appends; the observed prefix length for reads.
     cursor: u64,
     /// A torn tail to truncate before the first append (write handles).
     torn_tail: Option<u64>,
-    /// Whether the claim set still owns this session (write handles).
-    claimed: bool,
+    /// Dropping the locked file, including on process exit, releases the writer.
+    lease: Option<std::fs::File>,
 }
 
 impl JsonlHandle {
@@ -500,7 +679,7 @@ impl JsonlHandle {
         artifact: ArtifactRef,
         cursor: u64,
         torn_tail: Option<u64>,
-        claims: Arc<std::sync::Mutex<HashSet<String>>>,
+        lease: Option<std::fs::File>,
     ) -> Self {
         Self {
             header,
@@ -509,11 +688,11 @@ impl JsonlHandle {
             artifact,
             state: Mutex::new(HandleState {
                 closed: false,
+                directory_synced: false,
                 cursor,
                 torn_tail,
-                claimed: access == SessionAccess::Write,
+                lease,
             }),
-            claims,
         }
     }
 
@@ -541,12 +720,28 @@ impl JsonlHandle {
         Ok(())
     }
 
-    fn release_claim(&self, state: &mut HandleState) {
-        if state.claimed {
-            state.claimed = false;
-            let mut guard = self.claims.lock().unwrap_or_else(|p| p.into_inner());
-            guard.remove(self.header.id.as_str());
+    async fn sync(&self, state: &mut HandleState) -> Result<(), SessionError> {
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.artifact.path)
+            .await?;
+        file.sync_all().await?;
+
+        if !state.directory_synced {
+            // Catalog layout is root/project/session/log. Sync from the
+            // session directory up to the parent that names the catalog.
+            #[cfg(unix)]
+            for directory in self.artifact.path.ancestors().skip(1).take(4) {
+                let directory = if directory.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    directory
+                };
+                tokio::fs::File::open(directory).await?.sync_all().await?;
+            }
+            state.directory_synced = true;
         }
+        Ok(())
     }
 }
 
@@ -639,20 +834,18 @@ impl SessionHandle for JsonlHandle {
         file.write_all(lines.as_bytes())
             .await
             .map_err(SessionError::Io)?;
+        // Tokio can still own the write on a blocking thread after write_all.
+        // Keep this append ordered under the handle lock until it completes.
+        file.flush().await.map_err(SessionError::Io)?;
         state.cursor += records.len() as u64;
         Ok(())
     }
 
     async fn flush(&self) -> Result<(), SessionError> {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
         self.refuse_closed(&state, "flush")?;
         self.refuse_read_only("flush")?;
-        let file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .open(&self.artifact.path)
-            .await
-            .map_err(SessionError::Io)?;
-        file.sync_all().await.map_err(SessionError::Io)
+        self.sync(&mut state).await
     }
 
     async fn close(&self) -> Result<(), SessionError> {
@@ -660,34 +853,14 @@ impl SessionHandle for JsonlHandle {
         if state.closed {
             return Ok(());
         }
-        state.closed = true;
         let result = if self.access == SessionAccess::Write {
-            let file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .open(&self.artifact.path)
-                .await
-                .map_err(SessionError::Io)?;
-            file.sync_all().await.map_err(SessionError::Io)
+            self.sync(&mut state).await
         } else {
             Ok(())
         };
-        // Ownership is released even when the final durability drain fails, so
-        // a failed close does not strand the claim.
-        self.release_claim(&mut state);
+        state.closed = true;
+        state.lease.take();
         result
-    }
-}
-
-impl Drop for JsonlHandle {
-    fn drop(&mut self) {
-        // A handle dropped without close still releases its in-process claim,
-        // so a subsequent write open is not refused by a dead owner.
-        let state = self.state.get_mut();
-        if state.claimed {
-            state.claimed = false;
-            let mut guard = self.claims.lock().unwrap_or_else(|p| p.into_inner());
-            guard.remove(self.header.id.as_str());
-        }
     }
 }
 

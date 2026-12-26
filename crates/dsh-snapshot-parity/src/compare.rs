@@ -59,10 +59,9 @@ impl Default for OracleDrops {
 pub struct Comparison {
     /// Oracle record drops.
     pub drops: OracleDrops,
-    /// The scenario composition pinned different permission setup records
-    /// than the ported server writes; the setup records of both sides are
-    /// excluded and the actual ones are asserted separately.
-    pub setup_records_differ: bool,
+    /// The authoring composition has an approval service the replay client
+    /// does not use; the actual approval policy is asserted separately.
+    pub approval_policy_differs: bool,
     /// Oracle turn numbers lead the actual ones by this many aborted turns.
     pub oracle_turn_offset: u64,
     /// The scenario pinned a different permission preset, so runtime-context
@@ -435,27 +434,27 @@ pub fn compare_logs(
     comparison: &Comparison,
 ) -> Result<(), ParityError> {
     let mut oracle = prepare_oracle(oracle.to_vec(), comparison);
-    if comparison.setup_records_differ {
-        oracle.retain(|record| {
-            !matches!(
-                record.get("type").and_then(Value::as_str),
-                Some("permission/preset" | "sandbox/mode" | "approval/policy")
-            )
-        });
+    if comparison.approval_policy_differs {
+        oracle.retain(|record| record["type"] != "approval/policy");
     }
     let mut bindings = Bindings::new();
     let mut cursor = 0usize;
     for (index, expected) in oracle.iter().enumerate() {
         let mut found: Option<(usize, Bindings)> = None;
-        let mut last_error = String::new();
+        let mut first_error = None;
         for (candidate, actual_line) in actual.iter().enumerate().skip(cursor) {
+            if actual_line["type"] != expected["type"] {
+                continue;
+            }
             let mut trial = bindings.clone();
             match match_line(expected, actual_line, comparison, &mut trial) {
                 Ok(()) => {
                     found = Some((candidate, trial));
                     break;
                 }
-                Err(error) => last_error = error,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
             }
         }
         match found {
@@ -464,9 +463,12 @@ pub fn compare_logs(
                 cursor = at + 1;
             }
             None => {
+                let first_error = first_error
+                    .as_deref()
+                    .unwrap_or("no actual record of the same type");
                 return Err(ParityError::Mismatch(format!(
                     "{scenario}: oracle record {} ({}) has no match in the actual log from record \
-                     {}: {last_error}\nexpected: {expected}",
+                     {}: {first_error}\nexpected: {expected}",
                     index + 1,
                     expected.get("type").and_then(Value::as_str).unwrap_or("?"),
                     cursor + 1,
@@ -486,6 +488,15 @@ pub fn check_notification_self_consistency(
     log: &[Value],
     notifications: &[Value],
 ) -> Result<(), ParityError> {
+    check_event_notifications(scenario, &log[log.len().min(4)..], notifications)
+}
+
+/// Compare events appended after the SDK observer attaches with wire notifications.
+pub fn check_event_notifications(
+    scenario: &str,
+    logged: &[Value],
+    notifications: &[Value],
+) -> Result<(), ParityError> {
     let events: Vec<&Value> = notifications
         .iter()
         .filter(|notification| {
@@ -494,11 +505,9 @@ pub fn check_notification_self_consistency(
         .filter_map(|notification| notification.get("params"))
         .filter_map(|params| params.get("event"))
         .collect();
-    let logged = &log[log.len().min(4)..];
     if events.len() != logged.len() {
         return Err(ParityError::Mismatch(format!(
-            "{scenario}: notification count {} vs durable events {} (after the header and the 3 \
-             setup records)",
+            "{scenario}: notification count {} vs observed durable events {}",
             events.len(),
             logged.len()
         )));
